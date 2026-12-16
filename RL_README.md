@@ -52,7 +52,7 @@ caption's key and instruments, and compares against best-of-N.
 sbatch --account=<ACCOUNT> slurm/rl/12_eval_env.slurm                 # once: music21 9.1.0, FluidSynth, caption file
 bash slurm/rl/lists/make_phase1.sh                                    # writes the run lists
 sbatch --account=<ACCOUNT> --job-name=tune slurm/rl/pack.slurm slurm/rl/lists/tune_offline.txt 3    # K runs at a time
-sbatch --account=<ACCOUNT> --job-name=grpo_s0 slurm/rl/pack.slurm slurm/rl/lists/grpo_s0.txt 3
+sbatch --account=<ACCOUNT> --job-name=p1_grpo slurm/rl/pack.slurm slurm/rl/lists/p1_grpo.txt 3    # one list per variant
 sbatch --account=<ACCOUNT> --export=ALL,AUDIO=1,REAL=1 slurm/rl/13_score.slurm runs/eval_p1_grpo_s0 ...   # CPU only
 python src/compare.py --drop splits/test_leaked.txt --baseline base base=runs/base_eval_t1 grpo=runs/eval_p1_grpo_s0,...
 ```
