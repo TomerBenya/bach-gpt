@@ -1,0 +1,2 @@
+# Text2midi on the test captions exactly as its public code generates; temperature 1.0 won on dev (0.495 against 0.467). No cache: 10.8 s per piece
+t2m_test_released python3 src/text2midi.py --split test --n 1 --windows released --temperature 1.0 --batch 64 --workers $W --out runs/t2m_test_released

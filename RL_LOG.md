@@ -139,7 +139,26 @@ made the CPU wait for the GPU, an attention cache that was copied at every step,
   TBT 66.8 on our captions; Text2midi reports 39.7 and 65.8, InferAlign 39.4 and 62.6. Always writing 4/4 gets 82.2% of
   the meters. Until Phase 3 our tempo and meter columns are these constants.
 
-**Base model, 512 test captions x 16 (job 80682, 0.13 GPU-h).** Leaked captions not removed yet. CK and CKD: 4 samples
+**Leakage audit: closed. The base model's training list is recovered, and it is exact.**
+- How it was found: two models were trained on the same lost folder (57M and 19M), and the larger one memorised more of it.
+  So for a training file the gap between their losses is much lower than usual (`find_base_files.py`, CPU job 80702). The
+  files that stood out all came from the first five folders in `train.json` and never from MidiCaps' test rows. So the
+  folder had held only the first 50,000 non-test rows. Repeating the draw on those (seed 42, order of Burst's file system)
+  gave a list with 98% of the 113 clearly seen files and none of the 2,414 clearly unseen ones.
+- Proof (CPU job 80732): tokenizing that list and repeating the training run's split gives a validation loss of
+  **2.49196381** over 12,118 chunks. The checkpoint stores 2.49196381 (difference 4e-9). The earlier wrong draw gave 3.30.
+- **No test caption's own file was in the training data.** But MidiCaps is full of versions of the same song under
+  different names: 41.9% of its files have a near-copy (`near_copies.py`: at least half of the 12-note melody fragments in
+  common). 45 of our 512 test pieces are near-copies of a training file. They are dropped, which leaves **467 test captions**
+  (`splits/test.txt`; the dropped ones are in `splits/test_leaked.txt`). 20 of the 256 dev captions were replaced.
+- The splits are now final (`splits/PROVISIONAL` is gone) and the list is in the repo (`splits/base_files_10k.txt`).
+- December results without those captions: GRPO 0.751 and 0.731 (before: 0.749 and 0.733), base 0.288 (0.288). No
+  conclusion changes.
+- **Worth reporting in the paper:** 40.7% of MidiCaps' official test pieces have a near-copy among its official training
+  pieces, so every system trained on all of MidiCaps, Text2midi included, has seen versions of them. We report the 290 test
+  captions without any near-copy in MidiCaps (`splits/test_no_copies.txt`) as a separate column.
+
+**Base model, 512 test captions x 16 (job 80682, 0.13 GPU-h).** Before dropping the 45 near-copies. CK and CKD: 4 samples
 per caption.
 
 | Decoding | Reward | Exact key | Inst. F1 | Valid | Entropy | CK | CKD | Best-of-8 | Best-of-16 |
@@ -155,3 +174,15 @@ difference 0.0; 0.00002 with caching).
   against 1.17; at token 192: 1.18 against 0.55).
 - We run both: "released" is what a user of the public code gets, "trained" uses the block length of training. We compare
   against the stronger one.
+- Settings chosen on 128 dev captions (job 80704, GPU; the released layout cannot be cached and costs 10.8 s per piece, so
+  it got 1 sample per caption and the trained one 4):
+
+| Blocks | T | Reward | Exact key | Inst. F1 | Valid | Entropy |
+|---|---|---|---|---|---|---|
+| as trained | 0.9 | **0.531** | 41.9% | 0.629 | 94.9% | 2.57 |
+| as trained | 1.0 | 0.521 | 39.0% | 0.609 | 97.8% | 2.72 |
+| as released | 0.9 | 0.467 | 37.5% | 0.571 | 92.2% | 2.66 |
+| as released | 1.0 | 0.495 | 36.7% | 0.572 | 97.7% | |
+
+  Dev captions are in Text2midi's training data, so these numbers only serve to choose its settings. Running it with the
+  blocks it was trained with makes it better, not worse, so the comparison is fair to it.
