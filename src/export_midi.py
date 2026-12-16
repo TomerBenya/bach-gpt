@@ -3,10 +3,12 @@
   python src/export_midi.py runs/eval_base runs/t2m_trained --per-prompt 4
   python src/export_midi.py --ground-truth data/midicaps --split test --out runs/real_test
   python src/export_midi.py --ground-truth data/midicaps --split reference --n 2000 --out runs/real_reference
+  python src/export_midi.py --ground-truth data/midicaps --split test --roundtrip --max-steps 384 --out runs/real_roundtrip384
 
 Inside the zip: index.json (one row per file: name, prompt, sample, location, caption) and the .mid files.
 Runs come from rl_generate.py (compound steps) or text2midi.py (MIDI bytes). `reference` draws real pieces
-from MidiCaps' official test rows that are not in our test split: the reference set for FAD.
+from MidiCaps' official test rows that are not in our test split: the reference set for FAD. --roundtrip sends
+the real pieces through our tokenizer and back: the best our model could ever sound with this tokenizer.
 """
 
 from __future__ import annotations
@@ -51,13 +53,25 @@ def export_run(run: Path, per_prompt: int, pool):
     write_zip(run / "midi.zip", rows, [next(made) if "steps" in r else r["midi"] for r in recs])
 
 
-def export_real(root: Path, prompts, out: Path):
+def roundtrip(job) -> bytes:
+    """A MIDI file after encoding it with our tokenizer, cutting it to max_steps (0 = not at all) and decoding it."""
+    import pretty_midi
+    from compound import STEP_BOS, encode_compound
+    blob, max_steps = job
+    steps = [s for s in encode_compound(pretty_midi.PrettyMIDI(io.BytesIO(blob))) if s[0] != STEP_BOS]
+    return steps_to_bytes(steps[:max_steps] if max_steps else steps)
+
+
+def export_real(root: Path, prompts, out: Path, pool=None, max_steps: int = 0):
+    """Real pieces as they are, or through the tokenizer and back if a process pool is given."""
     rows, blobs = [], []
     for i, p in enumerate(prompts):
         f = root / p.location
         if f.exists():
             rows.append({"name": f"p{i:04d}_s00.mid", "prompt": i, "sample": 0, "location": p.location, "caption": p.caption})
             blobs.append(f.read_bytes())
+    if pool:
+        blobs = list(pool.map(roundtrip, [(b, max_steps) for b in blobs], chunksize=8))
     write_zip(out / "midi.zip", rows, blobs)
 
 
@@ -69,10 +83,13 @@ def main():
     p.add_argument("--ground-truth", type=Path, help="folder that holds lmd_full/")
     p.add_argument("--split", choices=["dev", "test", "reference"], default="test")
     p.add_argument("--n", type=int, default=2000)
+    p.add_argument("--roundtrip", action="store_true", help="real pieces through our tokenizer and back")
+    p.add_argument("--max-steps", type=int, default=0, help="with --roundtrip: cut to this many steps (generation uses 384)")
     p.add_argument("--prompts", default="data/midicaps_prompts.jsonl")
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--out", type=Path)
     a = p.parse_args()
+    pool = ProcessPoolExecutor(a.workers)
     if a.ground_truth:
         if a.split == "reference":
             held = {q.location for s in ("test", "dev") for q in C.load_prompts(a.prompts, s)}
@@ -80,10 +97,10 @@ def main():
             rows = random.Random(23).sample(rows, min(a.n, len(rows)))
         else:
             rows = C.load_prompts(a.prompts, a.split)
-        export_real(a.ground_truth, rows, a.out)
-    with ProcessPoolExecutor(a.workers) as pool:
-        for run in a.runs:
-            export_run(run, a.per_prompt, pool)
+        export_real(a.ground_truth, rows, a.out, pool if a.roundtrip else None, a.max_steps)
+    for run in a.runs:
+        export_run(run, a.per_prompt, pool)
+    pool.shutdown()
 
 
 if __name__ == "__main__":

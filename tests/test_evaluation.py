@@ -203,3 +203,14 @@ def test_export_handles_both_record_kinds_and_writes_missing_scores(tmp_path):
         assert n[0] == n[1] == 32
     d = json.load(gzip.open(tmp_path / "scores.json.gz", "rt"))
     assert d["location"] == ["x/a.mid", "x/b.mid"] and d["cols"]["reward"] == [[0.5], [0.5, 0.5]]
+
+
+
+def test_roundtrip_keeps_the_notes_and_respects_the_cut():
+    blob = midi_bytes([60, 64, 67, 72] * 16, bpm=90.0)
+    count = lambda b: sum(len(i.notes) for i in pretty_midi.PrettyMIDI(io.BytesIO(b)).instruments)
+    full, cut = X.roundtrip((blob, 0)), X.roundtrip((blob, 20))
+    assert count(full) == 64 and 0 < count(cut) <= 20
+    got = sorted({n.pitch for i in pretty_midi.PrettyMIDI(io.BytesIO(full)).instruments for n in i.notes})
+    assert got == [60, 64, 67, 72]
+    assert E.first_tempo(full) == pytest.approx(120.0)               # the tokenizer drops the tempo
