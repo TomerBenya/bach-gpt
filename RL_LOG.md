@@ -7,6 +7,7 @@ GPU-hours are job run time from `sacct`. Budget: 300 A100 GPU-hours; stop and re
 |---|---|---|
 | Before 2026-12-16 | 6.4 | 6.4 |
 | Phase 0 | 0 | 6.4 |
+| Phase 1 | 10.5 | 16.9 |
 
 Slurm's own usage counter for the account reads 7.5 GPU-hours for the same jobs, so plan with a margin of about 20%.
 
@@ -259,8 +260,16 @@ LAION-CLAP and FAD are measured on rendered audio (first 40 s), FAD against 2,00
 | Text2midi | 39.0 | 37.0% | 0.334 | **0.63** | **0.065** | **64.7%** | **95.3%** | 44 s |
 | GRPO minus Text2midi | +24.7 [+21.5, +27.9] | +11.3 [+7.9, +14.6] | +0.012 [+0.005, +0.019] | +0.90 | +0.175 | -24.8 [-30.0, -19.7] | -13.8 [-16.9, -10.8] | |
 
-- **GRPO follows the caption's key better by every detector, but the lead halves with the second one** (+11 points instead of +24).
-  Part of the gain is fitted to the key finder in the reward. The paper has to report both.
+- **GRPO follows the caption's key better by both detectors, but the lead halves with the second one** (+11 points instead of
+  +24). The paper has to report both. Most of the shrinkage comes from the second detector itself: it agrees with the caption on
+  only 69% of the real pieces, so it shrinks every difference. How often it confirms a piece the first detector calls correct:
+
+  | Real pieces | Real, cut to 384 steps | Text2midi | R-DPO | Dr. GRPO, matched KL | GRPO | GRPO without KL penalty |
+  |---|---|---|---|---|---|---|
+  | 69.2% | 71.7% | 72.5% | 69.6% | 70.1% | 66.8% | 66.4% |
+
+  GRPO is 4.9 points below real music of the same length [-10.3, +1.0], so **at most a small part of the gain is fitted to the key
+  finder in the reward.** (An earlier version of this entry claimed more than that without having checked it.)
 - **Text2midi sounds much closer to real music** (FAD 0.63 against 1.53) and follows tempo and meter, which our tokenizer cannot
   express. GRPO neither causes nor repairs this: the base model starts at 1.59.
 - GRPO does not pay for its gain with sound: LAION-CLAP goes up by 0.05 over the base model and FAD stays level.
@@ -305,5 +314,90 @@ The best beta, alpha and threshold sit at the edge of this grid, so two more rou
 | R-DPO | beta 0.1, alpha 0.05 / 0.1 / 0.2: 0.599 / 0.551 / 0.376; beta 0.03, alpha 0.01 / 0.02: 0.626 / **0.639** |
 | Behaviour cloning | min. reward 0.9, lr 1e-5 / 3e-5: 0.391 / 0.397 |
 
-- The textbook beta of 0.1 costs DPO 0.08 reward and IPO 0.33. A small beta hardly ever stops pushing a pair apart. Probably
-  that helps here because the pairs are ranked by a verifier and contain no label noise; we did not test this.
+A last round doubled the training to 4 epochs (job 80810, 0.28 GPU-h): DPO beta 0.003 **0.662**, IPO beta 0.001 0.654 (2 epochs:
+**0.659**), R-DPO beta 0.03, alpha 0.02 **0.662**. The best setting of each method went to the final runs. That makes 36 tuning
+runs for the offline methods (1.80 GPU-h in all). GRPO got none in this phase. Its learning rate was picked in December by looking
+at the first 128 test captions, so the comparison below is repeated on the 351 captions nobody tuned on.
+
+- The textbook beta of 0.1 costs DPO 0.08 reward and IPO 0.33 (2 epochs each). A small beta hardly ever stops pushing a
+  pair apart. Probably that helps here because the pairs are ranked by a verifier and contain no label noise; we did not test this.
+
+**Offline methods on the test captions** (3 seeds each; same 467 captions x 16 samples as above).
+
+| Job | Run | GPU-h | Reward | Exact key | Inst. F1 | Valid | Entropy | KL to base |
+|---|---|---|---|---|---|---|---|---|
+| 80811 | `p1_bc_s*`, cloning of the best base samples | 0.14 | 0.402 ± 0.013 | 23.3 ± 0.7% | 0.622 ± 0.006 | 84.0 ± 2.1% | 3.00 | 20 |
+| 80817 | `p1_dpo_s*` | 0.32 | 0.626 ± 0.015 | 44.1 ± 3.8% | 0.728 ± 0.014 | 99.8 ± 0.2% | 2.94 | 110 |
+| 80818 | `p1_ipo_s*` | 0.21 | 0.621 ± 0.015 | 43.9 ± 2.1% | 0.717 ± 0.011 | 100.0 ± 0.0% | 3.01 | 51 |
+| 80819 | `p1_rdpo_s*` | 0.32 | 0.659 ± 0.005 | 49.3 ± 0.8% | 0.739 ± 0.005 | 100.0 ± 0.1% | 2.95 | 76 |
+| 80789 | `p1_drgrpo_kl006_s*`, from above | 0.76 | 0.704 ± 0.010 | 61.7 ± 1.0% | 0.727 ± 0.009 | 98.8 ± 0.9% | 2.91 | 38 |
+| 80743 | `p1_grpo_s*`, from above | 0.77 | **0.731 ± 0.019** | 62.6 ± 2.4% | 0.763 ± 0.020 | 98.9 ± 0.4% | 2.88 | 59 |
+
+Checks the reward never saw (audio: CPU jobs 80815, 80821 to 80823; second key detector: job 80825, 0.05 GPU-h):
+
+| | CK | Key, second detector | LAION-CLAP | FAD, up to 40 s | FAD, first 20 s |
+|---|---|---|---|---|---|
+| Cloning | 24.4 ± 0.7 | 22.1 ± 2.1% | 0.310 ± 0.004 | 1.44 ± 0.06 | 1.04 ± 0.05 |
+| DPO | 44.5 ± 3.5 | 37.5 ± 3.1% | 0.348 ± 0.003 | 1.36 ± 0.08 | 1.22 ± 0.07 |
+| IPO | 44.3 ± 2.5 | 37.1 ± 4.4% | 0.350 ± 0.005 | 1.37 ± 0.07 | 1.24 ± 0.09 |
+| R-DPO | 49.6 ± 1.5 | 43.8 ± 1.3% | 0.345 ± 0.004 | 1.41 ± 0.12 | 1.17 ± 0.10 |
+| Dr. GRPO, matched KL | 61.8 ± 1.0 | 50.4 ± 1.3% | 0.345 ± 0.004 | 1.56 ± 0.18 | 1.23 ± 0.12 |
+| GRPO | 63.7 ± 1.7 | 48.4 ± 0.8% | 0.345 ± 0.002 | 1.53 ± 0.14 | 1.22 ± 0.13 |
+
+- **Online RL beats every offline method on the reward.** GRPO minus R-DPO, the best of them: reward +0.072 [+0.064, +0.081],
+  exact key +13.3 points [+11.4, +15.1], +4.6 [+2.1, +7.1] with the second detector. Validity is 1.1 points lower. The reward
+  lead is the same on the 351 untouched captions (+0.072 [+0.061, +0.082]) and on the 290 without near-copies (+0.068 [+0.057,
+  +0.080]).
+- **It also gets more out of the same distance from the base model.** Dr. GRPO with matched KL beats IPO by 0.083
+  [+0.075, +0.092] reward and 17.8 points of key [+16.1, +19.5] although it stays closer to the base model (KL 38 against 51).
+- **The cheap alternative is not enough:** cloning the best base samples closes a quarter of the gap between the base model and
+  GRPO.
+- **Sound does not separate these methods.** LAION-CLAP is 0.345 to 0.350 for all preference and RL methods. At equal length (first
+  20 s) their FAD values lie within 0.07, less than the seeds of one method differ. The case for GRPO rests on key and instruments.
+- DPO and IPO are level in reward (+0.005 [-0.001, +0.011]), but DPO moves twice as far from the base model.
+- R-DPO beats DPO by 0.033 [+0.025, +0.041]. Do not sell this as a cure for long outputs: 98 to 100% of these pieces run into the
+  384-step limit anyway, and the length term only changes how much each pair counts.
+
+**Sampling more instead of training** (expected reward of the best of N samples, picked by the verifier):
+
+| | 1 | 4 | 8 | 12 | 16 |
+|---|---|---|---|---|---|
+| Base model | 0.297 | 0.561 | 0.675 | 0.733 | 0.770 |
+| R-DPO | 0.659 | 0.838 | 0.887 | 0.906 | 0.917 |
+| GRPO | 0.731 | 0.875 | 0.908 | 0.923 | 0.931 |
+| Text2midi | 0.502 | 0.739 | 0.815 | | |
+
+One GRPO sample is worth the best of 12 from the base model.
+
+**Limits of these results.**
+- 97% of GRPO's pieces are cut off by the 384-step limit instead of ending by themselves (base model: 83%).
+- LAION-CLAP and FAD depend on the checkpoint, the sound font and the length of the audio. Text2midi gets a CLAP score of 0.334 in
+  our pipeline and 0.17 to 0.22 in the papers, so our values must only be compared with each other.
+- CK is computed as in the papers. For Text2midi its own paper reports 33.6 and InferAlign measured 13.6; we get 39.0 with the
+  blocks of training and 26.3 with the released code.
+- Nobody has listened to the pieces yet in a controlled test. MIDI-LLM has not been run on our captions.
+
+**Phase 1 is complete.** GPU-hours by purpose:
+
+| Purpose | Jobs | GPU-h |
+|---|---|---|
+| Base model, speed work | 80682, 80683, 80710 | 0.57 |
+| GRPO family, 6 settings x 3 seeds | 80743 to 80745, 80787 to 80789 | 4.58 |
+| Offline methods, 36 tuning runs | 80742, 80786, 80800, 80810 | 1.80 |
+| Offline methods, 4 settings x 3 seeds | 80811, 80817 to 80819 | 0.99 |
+| Text2midi: settings, test, test as released | 80704, 80726, 80796 | 2.44 |
+| Second key detector, our own CLAP | 80814, 80825 | 0.11 |
+| Total | | 10.5 |
+
+Jobs that did not go through, with no GPU time lost:
+- 80791 and 80795 (CPU) ran out of memory: the audio scorer read the whole embedding file again for every piece. Fixed.
+- 80746, 80790 and 80792 (CPU) were held by Slurm because they were submitted with `--export`. Cancelled and sent again.
+- 80670 (CPU) failed at the start. 80671, 80705, 80731 and 80794 were stopped by us once they were no longer needed.
+- The system moved 80711 (CPU) and 80810 (GPU) to other nodes, where they started over and finished.
+
+**What this means for the next phases** (proposal; Tomer decides).
+- Phase 2's targets (reward 0.85, exact key 80%) are above what real music of the same length reaches (0.678 and 65.7%). The run
+  without KL penalty comes close (0.825 and 72.3%) and loses variety and sound. Pushing this model further would probably mostly
+  teach it to please the reward.
+- The two real weaknesses are sound and tempo/meter. Both sit in the tokenizer and the base model, not in the RL.
+- Text2midi has both and lacks what GRPO adds. So try GRPO on Text2midi (the Phase 4 test, at most 5 GPU-hours) before Phase 2.
