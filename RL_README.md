@@ -26,10 +26,11 @@ caption's key and instruments, and compares against best-of-N.
 | `src/make_splits.py` | Builds the frozen dev/test splits and reports base-model leakage |
 | `src/rebuild_base_list.py` | Repeats the draw of the base model's 10,000 training files and checks it against the validation loss in the checkpoint |
 | `src/find_base_files.py` | Independent check of that list: which files the base model has seen, read from the model itself |
+| `src/probe_key.py` | Where on its way into our model a caption loses its key: small classifiers at each stage, CPU only |
 | `src/near_copies.py` | Near-copies of the same song in MidiCaps, so that versions of training songs do not stay in the test set |
 | `src/bench_rl.py` | Seconds per part of a GRPO iteration, and sampler/trainer agreement on the GPU |
 | `slurm/rl/` | Setup, one job per stage, and `pack.slurm`, which runs a list of commands side by side on one GPU |
-| `tests/` | 101 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
+| `tests/` | 102 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
 
 ## Design decisions worth knowing
 
