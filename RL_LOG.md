@@ -449,7 +449,7 @@ pieces of the public model, the reward of the first 1,024 tokens agrees with tha
 the first 1,024 tokens, at half the price. Every evaluation uses whole pieces. All three seeds start from the public model, so they
 have the same history; the pilot's seed 0 is not continued.
 
-**Final runs** (job 81577, submitted 22:20 UTC, limit 3 h 55 min so that the test stays below 5 GPU-hours): learning rate 2e-5,
+**Final runs** (job 81577, started 22:15 UTC, limit 3 h 55 min so that the test stays below 5 GPU-hours): learning rate 2e-5,
 300 iterations, seeds 0 to 2, then the test captions with 8 pieces each at temperature 1. The public model runs on the same
 captions at temperature 1 as well; Phase 1 has it at 0.9, its best setting on dev.
 

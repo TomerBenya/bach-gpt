@@ -18,6 +18,7 @@ caption's key and instruments, and compares against best-of-N.
 | `src/rl_report.py` | One results table (mean ± sd over seeds) + training curves |
 | `src/rl_independent_eval.py` | Re-scores saved samples with checks the reward never saw: CLAP caption retrieval and a second key detector |
 | `src/text2midi.py`, `src/check_text2midi.py` | Runs the public Text2midi model on our captions; the check compares it with the authors' code |
+| `src/rl_t2m.py` | GRPO on Text2midi: same reward and update rule as `rl_grpo.py`; can be paused and continued |
 | `src/export_midi.py` | MIDI files of any run (or of the real MidiCaps pieces) as one zip, so all systems are scored from files |
 | `src/protocol_eval.py` | The papers' scores (CK, CKD, TB, TBT, meter) with music21 9.1.0, plus our verifier, from the MIDI files |
 | `src/audio_eval.py` | Renders the files and computes LAION-CLAP similarity and Frechet audio distance |
@@ -28,7 +29,7 @@ caption's key and instruments, and compares against best-of-N.
 | `src/near_copies.py` | Near-copies of the same song in MidiCaps, so that versions of training songs do not stay in the test set |
 | `src/bench_rl.py` | Seconds per part of a GRPO iteration, and sampler/trainer agreement on the GPU |
 | `slurm/rl/` | Setup, one job per stage, and `pack.slurm`, which runs a list of commands side by side on one GPU |
-| `tests/` | 93 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
+| `tests/` | 101 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
 
 ## Design decisions worth knowing
 
@@ -76,6 +77,17 @@ python src/compare.py --drop splits/test_leaked.txt --baseline base base=runs/ba
 One GRPO run costs 0.25 GPU-hours this way, test evaluation included. A finished run leaves `runs/.done/<name>`, so a job that
 was cut short can be submitted again. Text2midi's weights (`amaai-lab/text2midi`) go to `ext/text2midi`, the extracted MidiCaps
 files to `data/midicaps`. Results and what they mean: `RL_LOG.md`.
+
+## GRPO on Text2midi (Phase 4 test)
+
+```bash
+bash slurm/rl/lists/make_t2m.sh                                       # writes t2m_pilot.txt and t2m_final.txt
+pack t2m_pilot                                                        # three learning rates, 40 iterations each, then pause
+pack t2m_final                                                        # three seeds, 300 iterations, then the test captions
+```
+
+Three runs fit on one A100 (10 GB each). One iteration is 32 captions x 8 pieces of 1,024 tokens and takes 36 s for all three
+runs together. A policy is evaluated with `src/text2midi.py --policy-ckpt runs/<run>/policy_final.pt`.
 
 ## First runs, December 2 and 3 (one job per stage)
 
