@@ -453,3 +453,8 @@ have the same history; the pilot's seed 0 is not continued.
 300 iterations, seeds 0 to 2, then the test captions with 8 pieces each at temperature 1. The public model runs on the same
 captions at temperature 1 as well; Phase 1 has it at 0.9, its best setting on dev.
 
+**MIDI-LLM (looked up, not run).** Its weights are public (`slseanwu/MIDI-LLM_Llama-3.2-1B`, Llama 3.2 licence, 3.4 GB). A piece has
+at most 2,046 tokens, three per note (onset, duration, instrument with pitch), so our key and instrument reward applies. It has no
+tempo or meter tokens, so those two attributes cannot be steered, and at 1.47B parameters about one run fits on a GPU instead of
+three. Text2midi is the better first choice; MIDI-LLM would be a second model for a paper.
+

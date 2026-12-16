@@ -8,6 +8,7 @@
 #   AUDIO=1 sbatch --account=<ACCOUNT> slurm/rl/13_score.slurm runs/eval_a runs/eval_b ...
 # AUDIO=1 also renders the pieces and computes CLAP and FAD (slower). REAL=1 first exports real MidiCaps pieces:
 # the test captions' own files (upper reference) and 2,000 other official test files (reference set for FAD).
+# INDEP=1 also runs the second key detector and our own CLAP (rl_independent_eval.py), which need no GPU either.
 set -euo pipefail
 cd "${ROOT:-/scratch/$USER/bach-gpt}"
 source .venv/bin/activate
@@ -24,6 +25,7 @@ NEED=()
 for r in "$@"; do [ "$r/midi.zip" -nt "$r/samples.pt" ] || NEED+=("$r"); done
 [ ${#NEED[@]} -gt 0 ] && python3 src/export_midi.py "${NEED[@]}" --per-prompt "$PER" --workers 20
 ext/mir/bin/python src/protocol_eval.py "${RUNS[@]}" --workers 23
+[ "${INDEP:-0}" = 1 ] && OMP_NUM_THREADS=16 python3 src/rl_independent_eval.py --drop splits/test_leaked.txt --workers 20 "${RUNS[@]}"
 if [ "${AUDIO:-0}" = 1 ]; then
   A=("${RUNS[@]}"); [ "${REAL:-0}" = 1 ] && A+=(runs/real_reference)
   python3 src/audio_eval.py embed "${A[@]}" --procs 6 --threads 4

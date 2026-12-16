@@ -66,6 +66,7 @@ for l in p1_grpo p1_drgrpo p1_drgrpo_kl006 p1_grpo_nogate p1_grpo_kl0 p1_grpo_kl
 pack t2m_test_trained; pack t2m_test_released                         # Text2midi
 
 # scores from the MIDI files, on a CPU node. Pass settings like this, not with --export: that gets jobs held
+# (INDEP=1 adds the second key detector and our own CLAP, so the two GPU jobs below are not needed for new runs)
 AUDIO=1 REAL=1 sbatch --account=$A slurm/rl/13_score.slurm runs/base_eval_t1                     # REAL=1 once: real pieces
 AUDIO=1 sbatch --account=$A slurm/rl/13_score.slurm runs/eval_p1_grpo_s0 runs/eval_p1_grpo_s1 runs/eval_p1_grpo_s2
 pack indep1; pack indep2                                              # second key detector, our own CLAP (2 GPU minutes)
