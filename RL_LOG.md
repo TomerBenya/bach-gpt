@@ -211,8 +211,24 @@ difference.
   of validity [-12.6, -10.7], with large differences between seeds (80%, 88%, 93%).
 - **Dr. GRPO stalls because of the KL penalty, not because of its advantages alone.** Raw advantages are about 3.5 times smaller
   than normalised ones while the KL weight stays at 0.02, so training levels off at a KL of 0.047 per step instead of 0.154
-  (dev reward 0.60 against 0.78). `p1_drgrpo_kl006` repeats it with the weight scaled to match (0.006).
+  (dev reward 0.60 against 0.78). With the weight scaled to match (0.006), it reaches almost the same reward as GRPO at two
+  thirds of the distance to the base model (next table).
 - GRPO's dev reward still rises slowly at 500 iterations: 0.748 at 200, 0.758 at 300, 0.777 at 400, 0.779 at 500.
+
+**KL weight** (3 seeds each).
+
+| Job | Run | KL weight | GPU-h | Reward | Exact key | Inst. F1 | Valid | Entropy | Distinct pitches | KL to base |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 80788 | `p1_grpo_kl01_s*` | 0.1 | 0.77 | 0.545 ± 0.008 | 38.1 ± 0.9% | 0.669 ± 0.005 | 95.6 ± 0.9% | 3.03 | 38 | 15 |
+| 80743 | `p1_grpo_s*` | 0.02 | 0.77 | 0.731 ± 0.019 | 62.6 ± 2.4% | 0.763 ± 0.020 | 98.9 ± 0.4% | 2.88 | 37 | 59 |
+| 80787 | `p1_grpo_kl0_s*` | 0 | 0.76 | 0.825 ± 0.001 | 72.3 ± 0.9% | 0.853 ± 0.003 | 99.8 ± 0.1% | **2.43** | **27** | 356 |
+| 80789 | `p1_drgrpo_kl006_s*` | 0.006, raw advantages | 0.76 | 0.704 ± 0.010 | 61.7 ± 1.0% | 0.727 ± 0.009 | 98.8 ± 0.9% | 2.91 | 36 | 38 |
+
+- **Without the penalty the reward is highest and the music gets poorer.** Pitch-class entropy falls from 2.96 to 2.43 bits (real
+  pieces: 2.84) and a piece uses 27 different pitches instead of 37. Best-of-8 is no better than with the penalty (0.903 against
+  0.908), so the samples of one caption have become alike. By the plan's rule this does not count as better.
+- The KL weight is the main control: it trades reward against distance from the base model. Values between 0 and 0.02, together
+  with something that protects variety, are the first thing to try in Phase 2.
 
 **Against Text2midi on the same captions** (job 80726, its stronger setting, 8 samples per caption).
 
@@ -238,4 +254,14 @@ dev captions x 8). The base model gets 0.309 in the in-training check (first 64 
 | R-DPO, lr 1e-5, beta 0.1 | alpha 0.001: 0.555; 0.005: 0.553; 0.02: **0.589** |
 | Behaviour cloning, lr 1e-5 / 3e-5 / 1e-4 | min. reward 0.5: 0.368 / 0.389 / 0.366; 0.75: 0.382 / **0.412** / 0.347 |
 
-The best beta, alpha and threshold sit at the edge of the grid, so job 80786 extends it.
+The best beta, alpha and threshold sit at the edge of this grid, so two more rounds extended it (jobs 80786 and 80800):
+
+| Method | Dev reward by setting (lr 1e-5 unless stated) |
+|---|---|
+| DPO | beta 0.03: 0.601 (lr 2e-5: 0.597); 0.01: 0.631; 0.003: **0.642** |
+| IPO | beta 0.005: 0.597; 0.003: 0.631; 0.001: **0.659**; 0.0003: 0.615 |
+| R-DPO | beta 0.1, alpha 0.05 / 0.1 / 0.2: 0.599 / 0.551 / 0.376; beta 0.03, alpha 0.01 / 0.02: 0.626 / **0.639** |
+| Behaviour cloning | min. reward 0.9, lr 1e-5 / 3e-5: 0.391 / 0.397 |
+
+- The textbook beta of 0.1 costs DPO 0.08 reward and IPO 0.33. A small beta hardly ever stops pushing a pair apart. Probably
+  that helps here because the pairs are ranked by a verifier and contain no label noise; we did not test this.
