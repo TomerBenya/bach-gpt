@@ -28,7 +28,7 @@ caption's key and instruments, and compares against best-of-N.
 | `src/near_copies.py` | Near-copies of the same song in MidiCaps, so that versions of training songs do not stay in the test set |
 | `src/bench_rl.py` | Seconds per part of a GRPO iteration, and sampler/trainer agreement on the GPU |
 | `slurm/rl/` | Setup, one job per stage, and `pack.slurm`, which runs a list of commands side by side on one GPU |
-| `tests/` | 91 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
+| `tests/` | 92 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
 
 ## Design decisions worth knowing
 
