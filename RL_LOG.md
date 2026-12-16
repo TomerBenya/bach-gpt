@@ -458,3 +458,48 @@ at most 2,046 tokens, three per note (onset, duration, instrument with pitch), s
 tempo or meter tokens, so those two attributes cannot be steered, and at 1.47B parameters about one run fits on a GPU instead of
 three. Text2midi is the better first choice; MIDI-LLM would be a second model for a paper.
 
+## 2026-12-16: Preparing Phase 2 while the Text2midi runs train (CPU only)
+
+**Where our model misses the key.** Detected key of 12 pieces per test caption (4 for each of 3 seeds):
+
+| | Piece in the right key | Commonest key of a caption is right | Two pieces of a caption in the same key |
+|---|---|---|---|
+| Base model | 14.6% | 17% | 9% |
+| GRPO | 63.7% | 76% | 62% |
+| GRPO without KL penalty | 72.7% | 77% | 86% |
+
+- Without the penalty the model becomes more consistent, not better at choosing the key. 59 of 467 captions are wrong in all
+  three seeds; independent failures would give about 8.
+- **The misses are in minor and rare keys.** GRPO without KL penalty, commonest key right: 88% of the major captions, 51% of the
+  minor ones (22% have the right tonic in the wrong mode). C, G, F and D major 93 to 97%; F minor 22%, Eb minor 13%, Ab minor 0%.
+- The same on dev, so it may guide Phase 2: DPO, IPO and R-DPO reach 59 to 63% on major and 31 to 34% on minor captions.
+  Text2midi: 44 to 50% and 23 to 25%. Minor keys are 34% of the training captions.
+- **The caption is not the problem** (`probe_key.py`, CPU job 81608). It names the key in 99.6% of the cases, and a small classifier
+  can still read the exact key at every stage on the way into the model (5,000 other training captions):
+
+| | Exact key | Major | Minor |
+|---|---|---|---|
+| Sentence embedding (384 numbers) | 99.5% | 99.4% | 99.6% |
+| CLAP vector (256) | 98.5% | 98.7% | 98.2% |
+| The 8 conditioning tokens | 97.3% | 97.5% | 97.0% |
+
+- So the language model knows what is asked and has not learned to play it. Two likely reasons: groups of 8 rarely contain a
+  correct piece for a rare key, and the reward gives half credit for the right tonic in the wrong mode, so a policy that always
+  plays C major for C minor collects 0.5, its samples agree, and nothing is left to learn from. Both can be tested.
+
+**A flaw in our sampler: notes without a pitch.** The model predicts the seven fields of a step side by side, and the sampler drew
+them independently. The pitch head also covers steps that are not notes, so a step could come out as a note with the pitch "none".
+The decoder turns that into MIDI note 109, a C sharp above the piano range.
+- 7% of the notes in our samples are like this, and 98% of the pieces contain some. The original generator from April does the same.
+  In 13.2 million steps of real music it never happens (2,000 pieces, job 81643).
+- **Phase 1's reward comparisons stand.** Scoring saved samples again without these notes (December runs, 128 captions x 8) changes
+  the reward by +0.003 (base), +0.007 (DPO), +0.006 (Dr. GRPO) and +0.001 (GRPO, standard error 0.004).
+- Fixed in `rl_policy.py`: the step type is drawn first, the other fields only from values this type can have, and the trainer's
+  log-probabilities use the same rule. `--free-fields` brings the old sampler back to repeat older runs. All later runs use the fix
+  and need a new baseline.
+
+**Transposed samples (`transpose.py`).** Shifting all pitched notes of a piece changes its key and nothing else. So every sample with
+the right mode becomes a correct example for its caption, also in keys the model hardly plays. On the 80,000 base samples used for
+DPO, 53% can be moved this way and 97% of the captions get at least one such piece. The share in the right key after moving was 76%
+instead of 100%, which is how the notes without a pitch were found. The file has to be made again from new samples.
+
