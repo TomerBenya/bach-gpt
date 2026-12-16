@@ -1,6 +1,6 @@
 """Build the frozen dev/test splits in splits/ and report base-model leakage.
 
-  python src/make_splits.py --base-list data/base_files_10k.txt --copies runs/near_copies.npz
+  python src/make_splits.py --base-list splits/base_files_10k.txt --copies runs/near_copies.npz
 
 --base-list names the files the base model, the CLAP model and the prefix projector
 were trained on (rebuild_base_list.py): a plain list of file names, one per line, or a

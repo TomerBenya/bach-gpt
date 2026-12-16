@@ -1,26 +1,26 @@
 """Which MidiCaps files did the base model train on? Decide it per file from the model itself.
 
-The list of its 10,000 training files is lost: repeating the draw (rebuild_base_list.py) gives files the
-model has clearly not seen (loss 3.30 per step against 2.49 stored in the checkpoint for held-back chunks
-of its training songs). Two models were trained on that same folder:
+The list of its 10,000 training files was lost, and repeating the draw from all of MidiCaps gave files the model
+had clearly not seen (loss 3.30 per step against 2.49 stored in the checkpoint for held-back chunks of its
+training songs). Two models were trained on that same folder:
 
     hf_ckpt/checkpoints/compound_best.pt   57M, 20 epochs, train loss 2.15 / validation 2.49   (the base model)
     compound_best.pt                       19M, 10 epochs, train loss 2.97 / validation 2.88
 
 Both find the same music hard, but the larger one has memorised much more of the folder. So the gap
 loss(57M) - loss(19M), compared with other music of the same difficulty, is much lower for training files.
-Second signal: the caption matching model was trained on the same files with their captions, so it matches
-those pairs better than it should.
 
   python src/find_base_files.py score  --src data/midicaps/lmd_full --out runs/membership.json.gz
-  python src/find_base_files.py match  runs/membership.json.gz --src data/midicaps/lmd_full
   python src/find_base_files.py decide runs/membership.json.gz --copies runs/near_copies.npz --out data/base_files_flagged.txt
 
 score  : both losses for every test caption's file, the first dev candidates, and --random files from all of MidiCaps.
 decide : fit two groups to the random files, without telling the fit how many to expect. LMD holds many near-copies
          of the same song, and a near-copy of a training file counts as seen too. Check: a file with k near-copies
          (near_copies.py) was seen with probability 1 - (1 - 5.94%)^(k + 1), which predicts the share of seen files.
-         Test and dev files that were seen with probability --min-p or more go to --out (for make_splits.py).
+         Test and dev files that were seen with probability --min-p or more go to --out.
+
+This is how the exact list was found: the files flagged here showed which folders the base model had seen, which
+led to the draw in rebuild_base_list.py. It stays as an independent check of that list.
 """
 
 from __future__ import annotations
@@ -122,45 +122,6 @@ def score(a):
     print(f"wrote {a.out}")
 
 
-def match(a):
-    """Second signal: how well the caption matching model (CLAP), trained on the same 10,000 (file, caption) pairs,
-    matches each file with its own caption, against the captions of the other files."""
-    import torch
-    import torch.nn.functional as TF
-    import rl_common as C
-    import rl_policy as P
-    torch.set_num_threads(a.threads)
-    d = json.load(gzip.open(a.scores, "rt"))
-    rows = [r for r in d["rows"] if r.get("big")]
-    caption = {}
-    for r in C._iter_midicaps_rows(a.prompts):
-        caption[Path(r["location"]).stem] = str(r["caption"]).strip()
-    by_id = {p.stem: str(p) for p in a.src.rglob("*.mid")}
-    with ProcessPoolExecutor(a.workers) as pool:
-        wins = list(pool.map(windows_of_file, [(by_id[r["id"]], a.windows) for r in rows], chunksize=8))
-    clap = P.load_components(*(f"hf_ckpt/checkpoints/{n}_best.pt" for n in ("compound", "clap_compound", "prefix_projector")),
-                             torch.device("cpu")).clap
-    owner = np.concatenate([[i] * len(w) for i, w in enumerate(wins)])
-    x = np.concatenate(wins)
-    with torch.no_grad():
-        text = torch.cat([TF.normalize(clap.text_projection(clap.encode_text([caption[r["id"]] for r in rows[i:i + 256]], torch.device("cpu"))), dim=-1)
-                          for i in range(0, len(rows), 256)])
-        t0, own, rest = time.time(), [], []
-        for s in range(0, len(x), a.batch):
-            m = TF.normalize(clap.midi_projection(clap.encode_midi(torch.from_numpy(x[s:s + a.batch].astype(np.int64)))), dim=-1)
-            sim = m @ text.T
-            k = torch.from_numpy(owner[s:s + a.batch])
-            own += sim.gather(1, k[:, None])[:, 0].tolist()
-            rest += [[float(v.mean()), float(v.std())] for v in sim]
-            if (s // a.batch) % 100 == 0:
-                print(f"  {s}/{len(x)} windows, {time.time() - t0:.0f}s", flush=True)
-    for i, o, (mu, sd) in zip(owner, own, rest):
-        rows[i].setdefault("match", []).append(round((o - mu) / sd, 4))         # in spreads of the other captions
-    with gzip.open(a.scores, "wt") as f:
-        json.dump(d, f)
-    print(f"added the caption match to {a.scores}")
-
-
 def unseen_curve(gap, hard, n_bins: int = 25):
     """Typical gap of unseen music and its spread, as a function of how hard the music is (loss of the small model).
     Training files only ever lie below, so both are read from the upper part of the data."""
@@ -227,10 +188,7 @@ def decide(a):
     d = json.load(gzip.open(a.scores, "rt"))
     rows = [r for r in d["rows"] if r.get("big")]
     group = np.array([r["group"] for r in rows])
-    signals = [standardized_gap(rows)]
-    if all(r.get("match") for r in rows):
-        signals.append(-np.array([np.mean(r["match"]) for r in rows]))        # lower = better match = seen
-    x, p = np.stack(signals, 1), np.zeros(len(rows))
+    x, p = standardized_gap(rows)[:, None], np.zeros(len(rows))
     length = np.array([min(len(r["big"]), 3) for r in rows])                  # short pieces are noisier: fit them apart
     for k in (1, 2, 3):
         fit_on = (length == k) & (group == "random")
@@ -280,21 +238,13 @@ def main():
     s.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     s.add_argument("--threads", type=int, default=os.cpu_count() or 1)
     s.add_argument("--out", type=Path, required=True)
-    m = sub.add_parser("match")
-    m.add_argument("scores", type=Path)
-    m.add_argument("--src", type=Path, required=True)
-    m.add_argument("--prompts", default="data/midicaps_prompts.jsonl")
-    m.add_argument("--windows", type=int, default=6)
-    m.add_argument("--batch", type=int, default=32)
-    m.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
-    m.add_argument("--threads", type=int, default=os.cpu_count() or 1)
     d = sub.add_parser("decide")
     d.add_argument("scores", type=Path)
     d.add_argument("--min-p", type=float, default=0.05)
     d.add_argument("--copies", type=Path, help="runs/near_copies.npz: check the result against the number of near-copies")
     d.add_argument("--out", type=Path)
     a = p.parse_args()
-    {"score": score, "match": match, "decide": decide}[a.cmd](a)
+    score(a) if a.cmd == "score" else decide(a)
 
 
 if __name__ == "__main__":

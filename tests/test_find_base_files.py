@@ -36,18 +36,15 @@ def test_window_losses_match_the_training_loss_and_ignore_padding(tmp_path):
     assert got[0] == pytest.approx(want, abs=1e-4) and got[1] == pytest.approx(got[0], abs=1e-5)
 
 
-def _fake_scores(path, rng, n=5000, share=0.06, match=True):
+def _fake_scores(path, rng, n=5000, share=0.06):
     def row(group, i, seen):
         k = int(rng.choice([1, 2, 6], p=[0.15, 0.05, 0.8]))
         hard = rng.uniform(1, 5)                                     # the normal gap depends on how hard the piece is ...
         usual, spread = 0.3 - 0.06 * (hard - 3) ** 2, 0.08 + 0.05 * hard
         off = rng.normal(-3.3 if seen else 0.0, 0.8)                 # ... and seen files lie about 3 spreads below it
         small = hard + rng.normal(0, 0.1, k)
-        r = {"group": group, "id": f"{group}{i}", "small": small.tolist(), "seen": bool(seen),
-             "big": (small + usual + spread * (off + rng.normal(0, 0.4, k))).tolist()}
-        if match:
-            r["match"] = [float(rng.normal(3.0 if seen else 1.5, 0.7))] * k
-        return r
+        return {"group": group, "id": f"{group}{i}", "small": small.tolist(), "seen": bool(seen),
+                "big": (small + usual + spread * (off + rng.normal(0, 0.4, k))).tolist()}
     rows = [row("random", i, rng.random() < share) for i in range(n)]
     rows += [row("test", i, i < 30) for i in range(512)] + [row("dev", i, i < 19) for i in range(320)]
     with gzip.open(path, "wt") as f:
@@ -55,9 +52,8 @@ def _fake_scores(path, rng, n=5000, share=0.06, match=True):
     return rows
 
 
-@pytest.mark.parametrize("match", [False, True])
-def test_decide_finds_the_share_and_the_files(tmp_path, match):
-    rows = _fake_scores(tmp_path / "m.json.gz", np.random.default_rng(0), match=match)
+def test_decide_finds_the_share_and_the_files(tmp_path):
+    rows = _fake_scores(tmp_path / "m.json.gz", np.random.default_rng(0))
     out, _ = F.decide(argparse.Namespace(scores=tmp_path / "m.json.gz", min_p=0.05, out=tmp_path / "flag.txt", copies=None))
     true_share = np.mean([r["seen"] for r in rows if r["group"] == "random"])
     assert out["groups"]["random"]["seen_share"] == pytest.approx(true_share, abs=0.015)

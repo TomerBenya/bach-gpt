@@ -13,8 +13,8 @@ Two things about that draw are not in the repo:
 - rglob does not sort, so the draw depends on the order in which the file system lists a folder. On NYU Burst's
   /scratch that order depends only on the file names, so the draw can be repeated there (and only there).
 
-  python src/rebuild_base_list.py draw   --src data/midicaps/lmd_full --out data/base_files_10k.txt
-  python src/rebuild_base_list.py verify --src data/midicaps/lmd_full --list data/base_files_10k.txt
+  python src/rebuild_base_list.py draw   --src data/midicaps/lmd_full --out splits/base_files_10k.txt
+  python src/rebuild_base_list.py verify --src data/midicaps/lmd_full --list splits/base_files_10k.txt
 
 `verify` rebuilds the training set from the list exactly as compound_dataset.py does (sort,
 tokenize, concatenate, cut into 512-step chunks, split with seed 17) and computes the base

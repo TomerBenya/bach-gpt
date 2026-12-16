@@ -23,10 +23,12 @@ caption's key and instruments, and compares against best-of-N.
 | `src/audio_eval.py` | Renders the files and computes LAION-CLAP similarity and Frechet audio distance |
 | `src/compare.py` | Results table: mean ± sd over seeds, 95% intervals over captions, paired differences |
 | `src/make_splits.py` | Builds the frozen dev/test splits and reports base-model leakage |
-| `src/find_base_files.py`, `src/rebuild_base_list.py` | Which files the base model was trained on: decided per file from the model itself; the redrawn list did not match |
+| `src/rebuild_base_list.py` | Repeats the draw of the base model's 10,000 training files and checks it against the validation loss in the checkpoint |
+| `src/find_base_files.py` | Independent check of that list: which files the base model has seen, read from the model itself |
+| `src/near_copies.py` | Near-copies of the same song in MidiCaps, so that versions of training songs do not stay in the test set |
 | `src/bench_rl.py` | Seconds per part of a GRPO iteration, and sampler/trainer agreement on the GPU |
 | `slurm/rl/` | Setup, one job per stage, and `pack.slurm`, which runs a list of commands side by side on one GPU |
-| `tests/` | 84 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
+| `tests/` | 88 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
 
 ## Design decisions worth knowing
 
@@ -40,16 +42,20 @@ caption's key and instruments, and compares against best-of-N.
   so no steps are masked out of the gradient.
 - **RL needs no MIDI files**, only MidiCaps captions + attributes (`train.json`, 428 MB).
 - **Frozen splits** (`splits/*.txt`, built once by `src/make_splits.py`): `dev` = 256 captions for every tuning
-  decision and the in-training evaluation; `test` = the 512 held-out captions earlier runs used, minus the files the
-  base model was trained on; `train` = the rest, minus MidiCaps' official test rows and minus any caption whose text
-  also appears in dev or test. `rl_generate.py` defaults to `--split dev`; use `--split test` for final numbers only.
-- **What the base model saw:** the published checkpoints come from the 10k-file run (`results/compound_10k_v2`,
-  captions `data/midicaps_10k.jsonl`), per the args stored in the CLAP and prefix checkpoints.
+  decision and the in-training evaluation; `test` = 467 captions, the 512 held-out ones that earlier runs used minus 45
+  whose piece is a near-copy of a song the base model was trained on (`test_leaked.txt`); `train` = the rest, minus
+  MidiCaps' official test rows and minus any caption whose text also appears in dev or test. `test_no_copies.txt` is the
+  strictest subset: 290 test captions whose piece has no near-copy anywhere in MidiCaps. `rl_generate.py` defaults to
+  `--split dev`; use `--split test` for final numbers only.
+- **What the base model saw:** 10,000 files (`splits/base_files_10k.txt`), drawn from the first 50,000 rows of
+  `train.json` that are not official test rows. The CLAP model and the prefix projector used the same files
+  (`data/midicaps_10k.jsonl` in their stored args).
 
 ## Phase 1 runs (from the repo root on the cluster)
 
 ```bash
 sbatch --account=<ACCOUNT> slurm/rl/12_eval_env.slurm                 # once: music21 9.1.0, FluidSynth, caption file
+# the splits are frozen in the repo; 09_base_list.slurm, 17_near_copies.slurm and make_splits.py show how they were made
 bash slurm/rl/lists/make_phase1.sh                                    # writes the run lists
 sbatch --account=<ACCOUNT> --job-name=tune slurm/rl/pack.slurm slurm/rl/lists/tune_offline.txt 3    # K runs at a time
 sbatch --account=<ACCOUNT> --job-name=p1_grpo slurm/rl/pack.slurm slurm/rl/lists/p1_grpo.txt 3    # one list per variant
