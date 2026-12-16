@@ -14,6 +14,8 @@ test.txt : the 512 captions every run before 2026-12-16 was evaluated on, minus 
            pieces the base model has seen. They are dropped, never replaced: a redraw
            would bring in captions that earlier RL runs trained on.
 test_leaked.txt : the dropped ones.
+test_untouched.txt : the test captions nobody looked at before 2026-12-16. The learning rate of
+           the December runs was chosen on the first 128 of the original order.
 test_no_copies.txt : the test captions whose piece has no near-copy anywhere in MidiCaps.
            No system can have trained on a version of these pieces, whatever files it used.
 dev.txt  : 256 rows outside MidiCaps' official test set that the base model never saw
@@ -35,6 +37,7 @@ import numpy as np
 import rl_common as C
 
 N_TEST, N_DEV, SEED = 512, 256, 17
+N_USED = 128                        # test captions the December runs were tuned on
 PATH_KEYS = ("location", "path", "midi_path", "midi", "file")
 
 
@@ -113,7 +116,9 @@ def main():
     seen = with_near_copies(base, a.copies) if a.copies else base
     test, dev, leaked = build(a.prompts, seen)
     a.out.mkdir(parents=True, exist_ok=True)
-    for name, rows in (("test", test), ("dev", dev), ("test_leaked", leaked)):
+    used = {q.location for q in original_test_prompts(C.usable_prompts(a.prompts)[1])[:N_USED]}
+    untouched = [q for q in test if q.location not in used]
+    for name, rows in (("test", test), ("dev", dev), ("test_leaked", leaked), ("test_untouched", untouched)):
         (a.out / f"{name}.txt").write_text("".join(q.location + "\n" for q in rows))
     if a.copies:
         direct = sum(file_id(q.location) in base for q in leaked)

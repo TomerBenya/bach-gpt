@@ -114,6 +114,7 @@ def test_provisional_then_final_then_frozen(source, tmp_path, monkeypatch, capsy
 
 
 def test_near_copies_of_base_files_count_as_leaked(source, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(M, "N_USED", 8)
     usable_train, usable_test = C.usable_prompts(source)
     original = M.original_test_prompts(usable_test)
     ids = [M.file_id(p.location) for p in usable_train + usable_test]
@@ -131,6 +132,7 @@ def test_near_copies_of_base_files_count_as_leaked(source, tmp_path, monkeypatch
                                       "--base-list", str(tmp_path / "base.txt"), "--copies", str(tmp_path / "c.npz")])
     M.main()
     assert (out / "test_leaked.txt").read_text().split() == [original[3].location]
+    assert (out / "test_untouched.txt").read_text().split() == [p.location for p in original[8:]]
     assert "0 in the base list, 1 near-copies" in capsys.readouterr().out
     alone = (out / "test_no_copies.txt").read_text().split()
     test = (out / "test.txt").read_text().split()
