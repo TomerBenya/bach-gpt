@@ -4,11 +4,13 @@
       base=runs/eval_base  grpo=runs/eval_grpo_s0,runs/eval_grpo_s1,runs/eval_grpo_s2  t2m=runs/t2m_trained
 
 Reads <run>/scores.json.gz (rl_generate.py, text2midi.py) and, where present, <run>/protocol.json.gz
-(protocol_eval.py) and <run>/audio.json (audio_eval.py). Leaked captions are dropped here, for every system.
+(protocol_eval.py), <run>/audio.json (audio_eval.py) and <run>/independent.json (rl_independent_eval.py).
+Leaked captions are dropped here, for every system.
 
   value +- sd        mean over seeds, and the standard deviation between seeds (training randomness)
   [low, high]        95% interval from resampling captions (which captions happened to be in the test set)
   difference         paired by caption, all seeds pooled, with the same resampling
+Frechet audio distances belong to a whole set of pieces, so they have no interval over captions.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import numpy as np
 import rl_common as C
 
 N_BOOT = 10000
+WHOLE = "(whole run)"               # stands in for the caption in scores that belong to the whole run
 
 
 def load_run(run: Path, drop: set) -> Dict[str, Dict[str, np.ndarray]]:
@@ -46,10 +49,20 @@ def load_run(run: Path, drop: set) -> Dict[str, Dict[str, np.ndarray]]:
                     out.setdefault(k, {}).setdefault(r["location"], []).append(r[k])
     f = run / "audio.json"
     if f.exists():
-        for r in json.loads(f.read_text())["rows"]:
+        d = json.loads(f.read_text())
+        for r in d["rows"]:
             l = loc_of.get(r["prompt"])
             if l and l not in drop:
                 out.setdefault("clap", {}).setdefault(l, []).append(r["clap"])
+                out.setdefault("clap_top1", {}).setdefault(l, []).append(r["top1"])
+        for k in ("fad_vggish", "fad_clap"):
+            out[k] = {WHOLE: [d[k]]}
+    f = run / "independent.json"
+    if f.exists():
+        for r in json.loads(f.read_text()).get("rows", []):
+            if r["location"] not in drop:
+                for k in ("own_clap", "own_top1", "key_kk"):
+                    out.setdefault(k, {}).setdefault(r["location"], []).append(r[k])
     return {m: {l: np.asarray(v, float) for l, v in d.items()} for m, d in out.items()}
 
 
@@ -96,15 +109,17 @@ def best_of(runs: List[Dict], n: int):
     return float(np.mean(vals)) if vals else None
 
 
-METRICS = ("reward", "key_exact", "instruments", "valid", "pc_entropy", "ck", "ckd", "tb", "tbt", "ts_ok", "clap", "kl_to_base", "length")
-PCT = {"key_exact", "valid", "ck", "ckd", "tb", "tbt", "ts_ok"}
+METRICS = ("reward", "key_exact", "instruments", "valid", "pc_entropy", "ck", "ckd", "tb", "tbt", "ts_ok", "key_kk", "clap", "clap_top1",
+           "own_top1", "fad_vggish", "fad_clap", "duration_s", "kl_to_base", "length")
+PCT = {"key_exact", "valid", "ck", "ckd", "tb", "tbt", "ts_ok", "key_kk", "clap_top1", "own_top1"}
+ONE_DIGIT = PCT | {"kl_to_base", "length", "duration_s"}
 
 
 def fmt(metric, d):
     if not d:
         return ""
     k = 100 if metric in PCT else 1
-    p = 1 if metric in PCT or metric in ("kl_to_base", "length") else 3
+    p = 1 if metric in ONE_DIGIT else 3
     return f"{k * d['mean']:.{p}f}" + (f" ± {k * d['sd']:.{p}f}" if d.get("sd") is not None else "")
 
 
@@ -147,8 +162,9 @@ def main():
             for m in metrics:
                 d = difference(rs, systems[a.baseline], m, rng)
                 res[n].setdefault("difference", {})[m] = d
-                k, q = (100, 1) if m in PCT else (1, 3)
-                cells.append(f"{k * d['mean']:+.{q}f} [{k * d['low']:+.{q}f}, {k * d['high']:+.{q}f}]" if d else "")
+                k, q = 100 if m in PCT else 1, 1 if m in ONE_DIGIT else 3
+                cells.append("" if not d else f"{k * d['mean']:+.{q}f}" + (
+                    f" [{k * d['low']:+.{q}f}, {k * d['high']:+.{q}f}]" if d["captions"] > 1 else ""))
             print(f"| {n} | " + " | ".join(cells) + " |")
     if a.out:
         a.out.write_text(json.dumps(res, indent=1))

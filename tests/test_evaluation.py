@@ -91,6 +91,14 @@ def test_clap_score_averages_windows_and_counts_silence_as_zero():
     assert A.pick(dict(z, vgg=None), "clap", [True, False, False]).shape == (2, 512)
 
 
+def test_caption_ranking_ignores_the_captions_of_dropped_files():
+    text = np.eye(3, 512, dtype=np.float32)
+    z = {"clap_n": np.array([1, 1]), "caption": np.array([0, 1]), "text": text,
+         "clap": np.stack([0.6 * text[0] + 0.8 * text[1], text[1]])}                  # piece 0 sounds more like caption 1
+    assert A.clap_per_file(z)[1].tolist() == [0, 1]
+    assert A.clap_per_file(z, np.array([True, False]))[1][0] == 1                     # caption 1 is out, so 0 is its best match
+
+
 def _score_file(run, locs, matrix, gz_name="scores.json.gz"):
     import rl_common as C
     run.mkdir(parents=True)
@@ -119,6 +127,32 @@ def test_compare_drops_leaked_captions_and_pairs_by_caption(tmp_path, capsys, mo
     assert d["low"] == pytest.approx(0.31, abs=1e-6)                               # ... so the paired interval has no width
     assert o["m"]["reward"]["sd"] == pytest.approx(0.02 / np.sqrt(2), abs=1e-6) and o["m"]["reward"]["seeds"] == 2
     assert "1 leaked captions dropped" in capsys.readouterr().out
+
+
+def test_compare_reads_the_other_scores_too(tmp_path, capsys, monkeypatch):
+    import gzip
+    import json
+    import compare as K
+    locs = ["l0", "l1", "l2"]
+    for name, up in (("a", 0.0), ("b", 0.1)):
+        run = tmp_path / name
+        _score_file(run, locs, [[0.5], [0.5], [0.5]])
+        with gzip.open(run / "protocol.json.gz", "wt") as f:
+            json.dump({"rows": [{"prompt": i, "location": l, "ck": 1.0} for i, l in enumerate(locs)]}, f)
+        (run / "audio.json").write_text(json.dumps({"fad_vggish": 3.0 - up, "fad_clap": 0.2, "rows": [
+            {"prompt": i, "clap": 0.2 + up * i, "top1": i % 2} for i in range(3)]}))
+        (run / "independent.json").write_text(json.dumps({"rows": [
+            {"location": l, "own_clap": 0.3, "own_top1": 1.0, "key_kk": float(up > 0)} for l in locs]}))
+    (tmp_path / "drop.txt").write_text("l0\n")
+    monkeypatch.setattr(sys, "argv", ["x", f"a={tmp_path}/a", f"b={tmp_path}/b", "--baseline", "a", "--drop", str(tmp_path / "drop.txt"),
+                                      "--out", str(tmp_path / "o.json")])
+    K.main()
+    o = json.loads((tmp_path / "o.json").read_text())
+    assert o["a"]["clap_top1"]["mean"] == 0.5 and o["a"]["clap_top1"]["captions"] == 2        # l0 is dropped
+    assert o["b"]["difference"]["clap"]["mean"] == pytest.approx(0.15)
+    assert o["b"]["difference"]["key_kk"]["mean"] == 1.0
+    assert o["b"]["difference"]["fad_vggish"]["mean"] == pytest.approx(-0.1)
+    assert "-0.100 |" in capsys.readouterr().out                                              # no interval for a whole-run score
 
 
 def test_export_handles_both_record_kinds_and_writes_missing_scores(tmp_path):

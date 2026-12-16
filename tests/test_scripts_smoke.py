@@ -145,3 +145,42 @@ def test_generate_dpo_grpo_end_to_end(monkeypatch, tmp_path):
     run(monkeypatch, rl_generate, ["--split", "eval", "--n", "2", "--max-steps", "40",
                                    "--policy-ckpt", str(pre / "policy_final.pt"), "--out", str(ev2)])
     assert "kl_to_base" in json.loads((ev2 / "summary.json").read_text())
+
+
+def test_independent_eval_runs_and_drops_captions(monkeypatch, tmp_path):
+    """The second key detector agrees with the caption on a piece that is plainly in that key."""
+    import rl_independent_eval as I
+    from compound import encode_compound
+    import pretty_midi
+
+    class Clap:                                     # embeds a piece by its length and a caption by its number
+        class midi_encoder:
+            class config:
+                block_size = 96
+        text_projection = midi_projection = staticmethod(lambda x: x)
+
+        def encode_text(self, captions, device):
+            return torch.stack([torch.tensor([1.0, float(c.split()[1])]) for c in captions])
+
+        def encode_midi(self, x):
+            return torch.tensor([[1.0, 1.0]]).repeat(len(x), 1)
+
+    comp = FakeComponents()
+    comp.clap = Clap()
+    monkeypatch.setattr(P, "load_components", lambda *a, **k: comp)
+    monkeypatch.setattr(C, "pick_device", lambda: torch.device("cpu"))
+    pm = pretty_midi.PrettyMIDI()
+    pm.instruments.append(pretty_midi.Instrument(0))
+    for i, p in enumerate([60, 64, 67, 72, 65, 69, 72, 67, 71, 74, 60, 64, 67, 60, 64, 67]):        # C major
+        pm.instruments[0].notes.append(pretty_midi.Note(80, p, i * .5, i * .5 + .5))
+    steps = [list(map(int, s)) for s in encode_compound(pm)]
+    prompts = [(f"song {i}", R.Target(t, False), f"loc{i}") for i, t in ((0, 0), (1, 7), (2, 0))]
+    recs = [{"prompt": i, "sample": j, "steps": steps, "scores": {"valid": 1.0, "reward": 1.0}} for i in range(3) for j in range(3)]
+    (tmp_path / "r").mkdir()
+    torch.save({"prompts": prompts, "records": recs}, tmp_path / "r" / "samples.pt")
+    (tmp_path / "drop.txt").write_text("loc2\n")
+    run(monkeypatch, I, [str(tmp_path / "r"), "--drop", str(tmp_path / "drop.txt"), "--per-prompt", "2", "--workers", "1"])
+    o = json.loads((tmp_path / "r" / "independent.json").read_text())
+    assert o["n"] == 4 and o["n_captions"] == 2
+    assert [r["key_kk"] for r in o["rows"]] == [1.0, 1.0, 0.0, 0.0]          # C major asked for, then G major
+    assert [r["own_top1"] for r in o["rows"]] == [0.0, 0.0, 1.0, 1.0]

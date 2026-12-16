@@ -195,14 +195,17 @@ def frechet(a: np.ndarray, b: np.ndarray) -> float:
     return float(((ma - mb) ** 2).sum() + np.trace(sa) + np.trace(sb) - 2 * np.trace(np.real(root)))
 
 
-def clap_per_file(z) -> tuple:
-    """Per file: mean cosine with its own caption, and whether that caption ranks first among all captions."""
+def clap_per_file(z, keep=None) -> tuple:
+    """Per file: mean cosine with its own caption, and whether that caption ranks first among the captions of all
+    kept files. The ranking needs the same captions for every system, so dropped ones must not take part."""
     ends = np.cumsum(z["clap_n"])
+    pool = np.unique(z["caption"] if keep is None else z["caption"][keep])
     cos, top = np.zeros(len(ends)), np.zeros(len(ends))
     for i, (e, n) in enumerate(zip(ends, z["clap_n"])):
         if n:
             s = (z["clap"][e - n:e] @ z["text"].T).mean(0)
-            cos[i], top[i] = s[z["caption"][i]], float(s.argmax() == z["caption"][i])
+            own = s[z["caption"][i]]
+            cos[i], top[i] = own, float(own >= s[pool].max())
     return cos, top
 
 
@@ -219,14 +222,14 @@ def score(runs, reference: Path, drop: set, samples: int):
     for run in runs:
         z = np.load(run / "audio_emb.npz")
         keep = ~np.isin(z["location"], list(drop))
-        cos, top = clap_per_file(z)
+        cos, top = clap_per_file(z, keep)
         fads, cfads = [], []
         for s in sorted(set(z["sample"]))[:samples]:     # FAD depends on the set size: one piece per caption each time
             k = keep & (z["sample"] == s)
             fads.append(frechet(pick(z, "vgg", k), rv))
             cfads.append(frechet(pick(z, "clap", k), rc))
         out = {"run": run.name, "files": int(keep.sum()), "reference_files": len(everything), "clap": float(cos[keep].mean()),
-               "clap_R@1": float(top[keep].mean()), "captions": int(len(z["text"])), "fad_vggish": float(np.mean(fads)),
+               "clap_R@1": float(top[keep].mean()), "captions": len(np.unique(z["caption"][keep])), "fad_vggish": float(np.mean(fads)),
                "fad_clap": float(np.mean(cfads)), "silent": int((z["clap_n"][keep] == 0).sum()),
                "median_seconds": float(np.median(z["seconds"][keep])),
                "rows": [{"prompt": int(p), "sample": int(s), "clap": round(float(c), 4), "top1": int(t)}
