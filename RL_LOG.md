@@ -135,9 +135,11 @@ made the CPU wait for the GPU, an attention cache that was copied at every step,
   the same here as in the papers.
 - Our own verifier on the same real pieces: reward **0.866**, exact key 97.7%, instrument F1 0.816 (the caption only lists
   the top five instruments), valid 96.9%. That is the reference for what the reward gives real music.
-- The published tempo scores carry no information about tempo control. A model that always writes 120 BPM gets TB 40.1 and
-  TBT 66.8 on our captions; Text2midi reports 39.7 and 65.8, InferAlign 39.4 and 62.6. Always writing 4/4 gets 82.2% of
-  the meters. Until Phase 3 our tempo and meter columns are these constants.
+- A model that always writes 120 BPM gets TB 40.1 and TBT 66.8 on our captions, and always writing 4/4 gets 82.2% of the
+  meters. Until Phase 3 our tempo and meter columns are these constants. The published scores are no higher (Text2midi 39.7
+  and 65.8, InferAlign 39.4 and 62.6), so as published they show no tempo control.
+  **Correction after running Text2midi ourselves:** with the attention blocks it was trained with, it does follow tempo and
+  meter (TB 64.8, TBT 89.0, meter 95.3%). On these two attributes it is clearly ahead of us until Phase 3.
 
 **Leakage audit: closed. The base model's training list is recovered, and it is exact.**
 - How it was found: two models were trained on the same lost folder (57M and 19M), and the larger one memorised more of it.
