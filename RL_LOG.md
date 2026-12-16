@@ -189,3 +189,51 @@ difference 0.0; 0.00002 with caching).
 
   Dev captions are in Text2midi's training data, so these numbers only serve to choose its settings. Running it with the
   blocks it was trained with makes it better, not worse, so the comparison is fair to it.
+
+## 2026-12-16: Phase 1 runs
+
+All on account `csci_ga_3033_135_2026fa`, three runs sharing one A100. Test = 467 captions x 16 samples, T=1, 384 steps.
+± is the standard deviation between training seeds; brackets are 95% intervals over captions, paired where it is a
+difference.
+
+**GRPO and its variants** (lr 1e-5, 16 captions x 8 samples, 500 iterations = 64,000 rollouts, 3 seeds each).
+
+| Job | Run | Change | GPU-h | Reward | Exact key | Inst. F1 | Valid | Entropy | KL to base |
+|---|---|---|---|---|---|---|---|---|---|
+| 80682 | `base_eval_t1` | no training | 0.13 | 0.297 | 14.7% | 0.561 | 73.8% | 2.96 | 0 |
+| 80743 | `p1_grpo_s*` | main setting, KL weight 0.02 | 0.77 | **0.731 ± 0.019** | 62.6 ± 2.4% | 0.763 ± 0.020 | 98.9 ± 0.4% | 2.88 | 59 |
+| 80744 | `p1_drgrpo_s*` | raw advantages (Dr. GRPO) | 0.76 | 0.587 ± 0.006 | 43.6 ± 0.9% | 0.681 ± 0.005 | 97.0 ± 0.3% | 3.01 | 17 |
+| 80745 | `p1_grpo_nogate_s*` | reward without the validity gate | 0.76 | 0.655 ± 0.050 | 64.9 ± 1.5% | 0.771 ± 0.007 | 87.2 ± 6.4% | 2.89 | 53 |
+
+- **The validity gate does its job.** Without it the model gains 2.3 points of exact key [+1.1, +3.4] and loses 11.6 points
+  of validity [-12.6, -10.7], with large differences between seeds (80%, 88%, 93%).
+- **Dr. GRPO stalls because of the KL penalty, not because of its advantages alone.** Raw advantages are about 3.5 times smaller
+  than normalised ones while the KL weight stays at 0.02, so training levels off at a KL of 0.047 per step instead of 0.154
+  (dev reward 0.60 against 0.78). `p1_drgrpo_kl006` repeats it with the weight scaled to match (0.006).
+- GRPO's dev reward still rises slowly at 500 iterations: 0.748 at 200, 0.758 at 300, 0.777 at 400, 0.779 at 500.
+
+**Against Text2midi on the same captions** (job 80726, its stronger setting, 8 samples per caption).
+
+| | Reward | Exact key | Inst. F1 | Valid | Entropy | Length |
+|---|---|---|---|---|---|---|
+| Text2midi (272M) | 0.502 | 38.5% | 0.632 | 91.9% | 2.53 | 44 s |
+| GRPO (57M), 3 seeds | 0.731 ± 0.019 | 62.6 ± 2.4% | 0.763 ± 0.020 | 98.9 ± 0.4% | 2.88 | 25 s |
+| difference | +0.229 [+0.214, +0.244] | +24.2 [+21.6, +26.8] | +0.131 [+0.118, +0.144] | +7.0 [+5.7, +8.4] | | |
+
+- The lead is the same on the 351 captions nobody tuned on (+0.227 [+0.209, +0.244]) and on the 290 whose song has no
+  near-copy in MidiCaps (+0.236 [+0.216, +0.256]). Text2midi does not score better on songs it has seen versions of
+  (-0.003 [-0.036, +0.032]).
+- Limits of this comparison: GRPO was trained on this reward and Text2midi was not, and our pieces are shorter. The checks the
+  reward never saw follow below.
+
+**Offline methods, settings chosen on dev** (job 80742, 1.0 GPU-h on 10,000 captions x 8 base samples; seed 0; 256 dev captions
+x 8). The base model gets 0.31 on dev.
+
+| Method | Dev reward by setting |
+|---|---|
+| DPO, lr 5e-6 / 1e-5 / 2e-5 | beta 0.1: 0.532 / **0.558** / 0.553; beta 0.5: 0.485 / 0.489 / 0.503 |
+| IPO, lr 1e-5 | beta 0.01: **0.544**; 0.03: 0.427; 0.1: 0.329 |
+| R-DPO, lr 1e-5, beta 0.1 | alpha 0.001: 0.555; 0.005: 0.553; 0.02: **0.589** |
+| Behaviour cloning, lr 1e-5 / 3e-5 / 1e-4 | min. reward 0.5: 0.368 / 0.389 / 0.366; 0.75: 0.382 / **0.412** / 0.347 |
+
+The best beta, alpha and threshold sit at the edge of the grid, so job 80786 extends it.
