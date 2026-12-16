@@ -1,0 +1,35 @@
+#!/bin/bash
+# Writes the Phase 2 run lists for pack.slurm. Everything here uses the corrected sampler (see rl_policy.py), dev captions only.
+cd "$(dirname "$0")"
+C='--prompts $PROMPTS --reward-workers $W'
+DEV="--split dev --n 16 --batch 256 --save-midi 0"
+GRPO="rl_grpo.py --lr 1e-5 --iters 500 --prompts-per-iter 16 --group 8 --eval-every 100 --eval-captions 256 --save-every 1000"
+# train, then sample the dev captions: <run name> <script + args>
+line() { echo "$1 python3 src/$2 $C --out runs/$1 && python3 src/rl_generate.py $C $DEV --policy-ckpt runs/$1/policy_final.pt --out runs/dev_$1"; }
+
+# 0. New reference points: the base model and Phase 1's GRPO policies with the corrected sampler, GRPO trained with it (3 seeds),
+#    and new base samples of 10,000 training captions for cloning and DPO (transpose.py moves them into the right key afterwards)
+{
+  echo "p2_base_dev python3 src/rl_generate.py $C $DEV --out runs/p2_base_dev"
+  for s in 0 1 2; do echo "p2_old_grpo_s$s python3 src/rl_generate.py $C $DEV --policy-ckpt runs/p1_grpo_s$s/policy_final.pt --out runs/p2_old_grpo_dev_s$s"; done
+  for s in 0 1 2; do line p2_grpo_s$s "$GRPO --seed $s"; done
+  echo "p2_data python3 src/rl_generate.py $C --split train --n-prompts 10000 --n 8 --batch 512 --save-midi 0 --seed 1 --out runs/p2_data"
+} > p2_start.txt
+
+# 1. One change at a time, 2 seeds each, same number of samples as p2_grpo
+{
+  for s in 0 1; do
+    line p2_hard_s$s  "$GRPO --hard 1 --seed $s"                        # captions in keys the policy misses come more often
+    line p2_exact_s$s "$GRPO --reward-mode exact_key --seed $s"         # no half credit for the wrong mode
+    line p2_both_s$s  "$GRPO --hard 1 --reward-mode exact_key --seed $s"
+  done
+} > p2_changes.txt
+
+# 2. Cloning on samples moved into the caption's key: sbatch cpu.slurm python3 src/transpose.py --data runs/p2_data/samples.pt --out runs/p2_data_inkey
+{
+  for top in 1 4; do for lr in 3e-5 1e-4; do
+    line p2_clone_top${top}_lr$lr "rl_bc.py --data runs/p2_data_inkey/samples.pt --min-reward 0.75 --top $top --lr $lr --epochs 3 --eval-captions 256 --seed 0"
+  done; done
+  line p2_clone_plain "rl_bc.py --data runs/p2_data/samples.pt --min-reward 0.75 --lr 3e-5 --epochs 3 --eval-captions 256 --seed 0"   # without moving
+} > p2_clone.txt
+wc -l p2_*.txt

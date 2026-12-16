@@ -494,6 +494,9 @@ The decoder turns that into MIDI note 109, a C sharp above the piano range.
   In 13.2 million steps of real music it never happens (2,000 pieces, job 81643).
 - **Phase 1's reward comparisons stand.** Scoring saved samples again without these notes (December runs, 128 captions x 8) changes
   the reward by +0.003 (base), +0.007 (DPO), +0.006 (Dr. GRPO) and +0.001 (GRPO, standard error 0.004).
+- **They do not explain our weaker sound** (CPU jobs 81633 to 81637, the same GRPO pieces without these notes, 3 seeds): FAD-VGGish
+  1.53 to 1.68 (worse), FAD-CLAP 0.240 to 0.228 (better), LAION-CLAP 0.345 to 0.337 (slightly worse), CK -0.6 points [-1.5, +0.3],
+  second key detector +0.2 [-0.5, +0.9]. So the fix makes the output correct, but it is no gain in these scores.
 - Fixed in `rl_policy.py`: the step type is drawn first, the other fields only from values this type can have, and the trainer's
   log-probabilities use the same rule. `--free-fields` brings the old sampler back to repeat older runs. All later runs use the fix
   and need a new baseline.
