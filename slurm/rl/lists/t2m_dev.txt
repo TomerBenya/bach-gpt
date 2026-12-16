@@ -1,0 +1,5 @@
+# Text2midi settings, chosen on dev: attention windows as trained or as released, temperature 1.0 or 0.9
+t2m_dev_trained_T1.0 python3 src/text2midi.py --split dev --n 4 --windows trained --temperature 1.0 --batch 256 --workers $W --out runs/t2m_dev_trained_T1.0
+t2m_dev_trained_T0.9 python3 src/text2midi.py --split dev --n 4 --windows trained --temperature 0.9 --batch 256 --workers $W --out runs/t2m_dev_trained_T0.9
+t2m_dev_released_T1.0 python3 src/text2midi.py --split dev --n-prompts 128 --n 1 --windows released --temperature 1.0 --batch 64 --workers $W --out runs/t2m_dev_released_T1.0
+t2m_dev_released_T0.9 python3 src/text2midi.py --split dev --n-prompts 128 --n 1 --windows released --temperature 0.9 --batch 64 --workers $W --out runs/t2m_dev_released_T0.9
