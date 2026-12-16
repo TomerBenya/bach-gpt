@@ -25,8 +25,10 @@ for r in "$@"; do [ "$r/midi.zip" -nt "$r/samples.pt" ] || NEED+=("$r"); done
 [ ${#NEED[@]} -gt 0 ] && python3 src/export_midi.py "${NEED[@]}" --per-prompt "$PER" --workers 20
 ext/mir/bin/python src/protocol_eval.py "${RUNS[@]}" --workers 23
 if [ "${AUDIO:-0}" = 1 ]; then
-  A=("${RUNS[@]}"); [ -d runs/real_reference ] && A+=(runs/real_reference)
+  A=("${RUNS[@]}"); [ "${REAL:-0}" = 1 ] && A+=(runs/real_reference)
   python3 src/audio_eval.py embed "${A[@]}" --procs 6 --threads 4
-  OMP_NUM_THREADS=8 python3 src/audio_eval.py score "${RUNS[@]}" --reference runs/real_reference --drop splits/test_leaked.txt
+  if [ -f runs/real_reference/audio_emb.npz ]; then
+    OMP_NUM_THREADS=8 python3 src/audio_eval.py score "${RUNS[@]}" --reference runs/real_reference --drop splits/test_leaked.txt
+  else echo "the reference set is not embedded yet (REAL=1): run 'audio_eval.py score' later"; fi
 fi
 echo "finished at $(date)"
