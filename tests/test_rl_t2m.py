@@ -158,13 +158,14 @@ def weights(path):
 
 
 def test_train_resume_and_evaluate(fakes, tmp_path):
-    opts = ["--prompts-per-iter", 3, "--group", 4, "--max-len", 20, "--lr", 1e-3, "--eval-every", 2, "--save-every", 2,
+    opts = ["--prompts-per-iter", 3, "--group", 4, "--max-len", 12, "--eval-len", 20, "--lr", 1e-3, "--eval-every", 2, "--save-every", 2,
             "--micro", 5]
     whole, cut = tmp_path / "whole", tmp_path / "cut"
     fakes(rl_t2m, "--iters", 4, "--out", whole, *opts)
     log = [json.loads(x) for x in (whole / "log.jsonl").read_text().splitlines()]
     assert [x["iter"] for x in log if "eval_reward" in x] == [0, 2, 4] and [x["iter"] for x in log if "loss" in x] == [1, 2, 3, 4]
     assert all(x["logp_gap"] < 1e-4 for x in log if "loss" in x)
+    assert max(x["length"] for x in log if "loss" in x) <= 12 < max(x["eval_length"] for x in log if "eval_length" in x)
     assert not (whole / "state.pt").exists()           # only needed while the run is going
 
     fakes(rl_t2m, "--iters", 4, "--out", cut, *opts, "--pause-after", 3)

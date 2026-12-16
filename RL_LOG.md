@@ -401,3 +401,31 @@ Jobs that did not go through, with no GPU time lost:
   teach it to please the reward.
 - The two real weaknesses are sound and tempo/meter. Both sit in the tokenizer and the base model, not in the RL.
 - Text2midi has both and lacks what GRPO adds. So try GRPO on Text2midi (the Phase 4 test, at most 5 GPU-hours) before Phase 2.
+
+## 2026-12-16: Phase 4 test, GRPO on Text2midi
+
+**Decision by Tomer:** do this test before Phase 2, at most 5 GPU-hours. The question: does our reward with GRPO also improve a
+stronger public model, and what does it cost?
+
+**Set-up (`rl_t2m.py`).** Only the model changes. Reward, group size (8), clipping and KL weight (0.02) are those of our own GRPO
+runs, and the update rule is the same code (`clipped_update`; after splitting it out, old and new code give identical weights).
+- Text2midi runs with the attention blocks it was trained with, at temperature 1. Its decoder is trained, its T5 caption encoder
+  stays frozen, as in the authors' training. The KL penalty pulls towards the public checkpoint.
+- An action is one token; a piece has up to 2,000. 9% of the pieces contain an end token, always followed by padding only, so a
+  piece ends there.
+- Checked: the log-probabilities recorded while sampling equal those of the trainer (mean difference 0.0002 per token in 32 bit,
+  0.006 with the 16-bit trainer; clip range 0.2), and scoring from tokens reproduces the saved scores of 60 test pieces exactly.
+
+**Cost of one iteration on an A100** (job 81313):
+
+| Runs on the GPU | Pieces per run | Sampling | Scoring (waiting time) | Update | Memory per run |
+|---|---|---|---|---|---|
+| 1 | 128, 32-bit trainer | 34 s | 1.7 s | 7 s | 8.7 GB |
+| 1 | 128, 16-bit trainer | 34 s | 0.8 s | 2.5 s | 10.3 GB |
+| 1 | 256, 16-bit trainer | 34 s | 1.5 s | 5 s | 10.3 GB |
+| 3 | 128 each, 16-bit trainer | 37 s | 1.4 s | 5 s | 6.5 GB |
+
+- Feasible: it fits three times on a 40 GB card. Sampling takes 80 to 90% of the time, and its speed is limited by launching one
+  token step after the other (17 ms), not by the GPU. A batch of 256 pieces costs as much time as one of 128, so we use 256.
+- Sampling in 16 bit is not faster (15.9 against 16.6 ms per step) and moves the log-probabilities by up to 0.25, so we do not.
+

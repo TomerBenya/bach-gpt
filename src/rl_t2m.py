@@ -33,7 +33,8 @@ def main():
     p.add_argument("--iters", type=int, default=150)
     p.add_argument("--prompts-per-iter", type=int, default=16)
     p.add_argument("--group", type=int, default=8)
-    p.add_argument("--max-len", type=int, default=2000)
+    p.add_argument("--max-len", type=int, default=2000, help="tokens per training piece")
+    p.add_argument("--eval-len", type=int, default=2000, help="tokens per piece in the evaluation")
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--kl-beta", type=float, default=0.02)
     p.add_argument("--clip", type=float, default=0.2)
@@ -74,17 +75,17 @@ def main():
             torch.cuda.synchronize()
         return time.time()
 
-    def generate(prompts, group):
+    def generate(prompts, group, max_len):
         """Pieces for the captions, and their scores as they come in: the CPUs work while the GPU goes on."""
         mem, mm = T.encode_captions(enc, tok, [q.caption for q in prompts], dev)
-        ro = T.rollout(policy, mem, mm, a.max_len, group=group)
+        ro = T.rollout(policy, mem, mm, max_len, group=group)
         targets = [q.target for q in prompts for _ in range(group)]
         return mem, mm, ro, pool.map(T.score_tokens, list(zip(ro.step_lists(), targets)), chunksize=4)
 
     def quick_eval(it):
         scores, lengths = [], []
         for s in range(0, len(dev_prompts), max(1, B // 4)):
-            _, _, ro, scored = generate(dev_prompts[s:s + max(1, B // 4)], 4)
+            _, _, ro, scored = generate(dev_prompts[s:s + max(1, B // 4)], 4, a.eval_len)
             scores += [x for _, x in scored]
             lengths += ro.lengths.tolist()
         log.log(iter=it, **C.summarize(scores, "eval_"), eval_length=sum(lengths) / len(lengths))
@@ -103,7 +104,7 @@ def main():
         C.seed_all(a.seed * 100_003 + it)              # an iteration does not depend on whether the run was interrupted
         t0 = clock()
         batch = random.sample(train, a.prompts_per_iter)
-        mem, mm, ro, scored = generate(batch, a.group)
+        mem, mm, ro, scored = generate(batch, a.group, a.max_len)
         t1 = clock()
 
         def logprob(model, i):
