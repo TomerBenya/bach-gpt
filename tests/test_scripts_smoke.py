@@ -149,11 +149,12 @@ def test_generate_dpo_grpo_end_to_end(monkeypatch, tmp_path):
 
 def test_independent_eval_runs_and_drops_captions(monkeypatch, tmp_path):
     """The second key detector agrees with the caption on a piece that is plainly in that key."""
-    import rl_independent_eval as I
-    from compound import encode_compound
+    import io
+    import zipfile
     import pretty_midi
+    import rl_independent_eval as I
 
-    class Clap:                                     # embeds a piece by its length and a caption by its number
+    class Clap:                                     # embeds a caption by its number; every piece fits caption 1 best
         class midi_encoder:
             class config:
                 block_size = 96
@@ -169,18 +170,24 @@ def test_independent_eval_runs_and_drops_captions(monkeypatch, tmp_path):
     comp.clap = Clap()
     monkeypatch.setattr(P, "load_components", lambda *a, **k: comp)
     monkeypatch.setattr(C, "pick_device", lambda: torch.device("cpu"))
+    asked = [C.Prompt(f"song {i}", R.Target(t, False), f"loc{i}") for i, t in ((0, 0), (1, 7), (2, 0))]
+    monkeypatch.setattr(C, "usable_prompts", lambda src: (tuple(asked), ()))
     pm = pretty_midi.PrettyMIDI()
     pm.instruments.append(pretty_midi.Instrument(0))
     for i, p in enumerate([60, 64, 67, 72, 65, 69, 72, 67, 71, 74, 60, 64, 67, 60, 64, 67]):        # C major
         pm.instruments[0].notes.append(pretty_midi.Note(80, p, i * .5, i * .5 + .5))
-    steps = [list(map(int, s)) for s in encode_compound(pm)]
-    prompts = [(f"song {i}", R.Target(t, False), f"loc{i}") for i, t in ((0, 0), (1, 7), (2, 0))]
-    recs = [{"prompt": i, "sample": j, "steps": steps, "scores": {"valid": 1.0, "reward": 1.0}} for i in range(3) for j in range(3)]
+    b = io.BytesIO()
+    pm.write(b)
     (tmp_path / "r").mkdir()
-    torch.save({"prompts": prompts, "records": recs}, tmp_path / "r" / "samples.pt")
+    with zipfile.ZipFile(tmp_path / "r" / "midi.zip", "w") as z:
+        idx = [{"name": f"{i}_{j}.mid", "prompt": i, "sample": j, "location": q.location, "caption": q.caption}
+               for i, q in enumerate(asked) for j in range(2)]
+        z.writestr("index.json", json.dumps(idx))
+        for r in idx:
+            z.writestr(r["name"], b"not a midi file" if r["name"] == "0_1.mid" else b.getvalue())
     (tmp_path / "drop.txt").write_text("loc2\n")
-    run(monkeypatch, I, [str(tmp_path / "r"), "--drop", str(tmp_path / "drop.txt"), "--per-prompt", "2", "--workers", "1"])
+    run(monkeypatch, I, [str(tmp_path / "r"), "--drop", str(tmp_path / "drop.txt"), "--workers", "1"])
     o = json.loads((tmp_path / "r" / "independent.json").read_text())
     assert o["n"] == 4 and o["n_captions"] == 2
-    assert [r["key_kk"] for r in o["rows"]] == [1.0, 1.0, 0.0, 0.0]          # C major asked for, then G major
+    assert [r["key_kk"] for r in o["rows"]] == [1.0, 0.0, 0.0, 0.0]          # C major asked for; a broken file; G major twice
     assert [r["own_top1"] for r in o["rows"]] == [0.0, 0.0, 1.0, 1.0]
