@@ -38,7 +38,11 @@ def write_zip(path: Path, rows, blobs):
 
 def export_run(run: Path, per_prompt: int, pool):
     import torch
+    import rl_common as C
     data = torch.load(run / "samples.pt", weights_only=False)
+    if not (run / "scores.json.gz").exists():           # runs sampled before rl_generate.py wrote this file
+        C.save_scores(run / "scores.json.gz", [C.Prompt(c, t, l) for c, t, l in data["prompts"]], data["records"],
+                      {"from": "samples.pt"})
     recs = [r for r in data["records"] if not per_prompt or r["sample"] < per_prompt]
     rows = [{"name": f"p{r['prompt']:04d}_s{r['sample']:02d}.mid", "prompt": r["prompt"], "sample": r["sample"],
              "location": data["prompts"][r["prompt"]][2], "caption": data["prompts"][r["prompt"]][0]} for r in recs]

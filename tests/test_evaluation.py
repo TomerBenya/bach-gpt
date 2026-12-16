@@ -119,3 +119,29 @@ def test_compare_drops_leaked_captions_and_pairs_by_caption(tmp_path, capsys, mo
     assert d["low"] == pytest.approx(0.31, abs=1e-6)                               # ... so the paired interval has no width
     assert o["m"]["reward"]["sd"] == pytest.approx(0.02 / np.sqrt(2), abs=1e-6) and o["m"]["reward"]["seeds"] == 2
     assert "1 leaked captions dropped" in capsys.readouterr().out
+
+
+def test_export_handles_both_record_kinds_and_writes_missing_scores(tmp_path):
+    """Compound steps (our models) and MIDI bytes (Text2midi) end up in the same kind of zip."""
+    import gzip
+    import json
+    import zipfile
+    from concurrent.futures import ThreadPoolExecutor
+    from compound import encode_compound
+    song = midi_bytes([57, 60, 64, 69, 72, 76, 59, 62] * 4)
+    steps = encode_compound(pretty_midi.PrettyMIDI(io.BytesIO(song)))
+    t = R.Target(9, True, frozenset({0}))
+    sc = {"reward": 0.5, "valid": 1.0}
+    recs = [{"prompt": 0, "sample": 0, "steps": steps, "scores": sc}, {"prompt": 1, "sample": 0, "midi": song, "scores": sc},
+            {"prompt": 1, "sample": 7, "midi": song, "scores": sc}]
+    torch.save({"prompts": [("a", t, "x/a.mid"), ("b", t, "x/b.mid")], "records": recs}, tmp_path / "samples.pt")
+    with ThreadPoolExecutor(2) as pool:
+        X.export_run(tmp_path, 4, pool)
+    with zipfile.ZipFile(tmp_path / "midi.zip") as z:
+        idx = json.loads(z.read("index.json"))
+        assert [(r["prompt"], r["sample"], r["location"]) for r in idx] == [(0, 0, "x/a.mid"), (1, 0, "x/b.mid")]
+        assert z.read(idx[1]["name"]) == song
+        n = [sum(len(i.notes) for i in pretty_midi.PrettyMIDI(io.BytesIO(z.read(r["name"]))).instruments) for r in idx]
+        assert n[0] == n[1] == 32
+    d = json.load(gzip.open(tmp_path / "scores.json.gz", "rt"))
+    assert d["location"] == ["x/a.mid", "x/b.mid"] and d["cols"]["reward"] == [[0.5], [0.5, 0.5]]
