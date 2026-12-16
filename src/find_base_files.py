@@ -119,6 +119,45 @@ def score(a):
     print(f"wrote {a.out}")
 
 
+def match(a):
+    """Second signal: how well the caption matching model (CLAP), trained on the same 10,000 (file, caption) pairs,
+    matches each file with its own caption, against the captions of the other files."""
+    import torch
+    import torch.nn.functional as TF
+    import rl_common as C
+    import rl_policy as P
+    torch.set_num_threads(a.threads)
+    d = json.load(gzip.open(a.scores, "rt"))
+    rows = [r for r in d["rows"] if r.get("big")]
+    caption = {}
+    for r in C._iter_midicaps_rows(a.prompts):
+        caption[Path(r["location"]).stem] = str(r["caption"]).strip()
+    by_id = {p.stem: str(p) for p in a.src.rglob("*.mid")}
+    with ProcessPoolExecutor(a.workers) as pool:
+        wins = list(pool.map(windows_of_file, [(by_id[r["id"]], a.windows) for r in rows], chunksize=8))
+    clap = P.load_components(*(f"hf_ckpt/checkpoints/{n}_best.pt" for n in ("compound", "clap_compound", "prefix_projector")),
+                             torch.device("cpu")).clap
+    owner = np.concatenate([[i] * len(w) for i, w in enumerate(wins)])
+    x = np.concatenate(wins)
+    with torch.no_grad():
+        text = torch.cat([TF.normalize(clap.text_projection(clap.encode_text([caption[r["id"]] for r in rows[i:i + 256]], torch.device("cpu"))), dim=-1)
+                          for i in range(0, len(rows), 256)])
+        t0, own, rest = time.time(), [], []
+        for s in range(0, len(x), a.batch):
+            m = TF.normalize(clap.midi_projection(clap.encode_midi(torch.from_numpy(x[s:s + a.batch].astype(np.int64)))), dim=-1)
+            sim = m @ text.T
+            k = torch.from_numpy(owner[s:s + a.batch])
+            own += sim.gather(1, k[:, None])[:, 0].tolist()
+            rest += [[float(v.mean()), float(v.std())] for v in sim]
+            if (s // a.batch) % 100 == 0:
+                print(f"  {s}/{len(x)} windows, {time.time() - t0:.0f}s", flush=True)
+    for i, o, (mu, sd) in zip(owner, own, rest):
+        rows[i].setdefault("match", []).append(round((o - mu) / sd, 4))         # in spreads of the other captions
+    with gzip.open(a.scores, "wt") as f:
+        json.dump(d, f)
+    print(f"added the caption match to {a.scores}")
+
+
 def normal(x, m, s):
     return np.exp(-0.5 * ((x - m) / s) ** 2) / (s * np.sqrt(2 * np.pi))
 
@@ -191,12 +230,20 @@ def main():
     s.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     s.add_argument("--threads", type=int, default=os.cpu_count() or 1)
     s.add_argument("--out", type=Path, required=True)
+    m = sub.add_parser("match")
+    m.add_argument("scores", type=Path)
+    m.add_argument("--src", type=Path, required=True)
+    m.add_argument("--prompts", default="data/midicaps_prompts.jsonl")
+    m.add_argument("--windows", type=int, default=6)
+    m.add_argument("--batch", type=int, default=32)
+    m.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    m.add_argument("--threads", type=int, default=os.cpu_count() or 1)
     d = sub.add_parser("decide")
     d.add_argument("scores", type=Path)
     d.add_argument("--min-p", type=float, default=0.05)
     d.add_argument("--out", type=Path)
     a = p.parse_args()
-    score(a) if a.cmd == "score" else decide(a)
+    {"score": score, "match": match, "decide": decide}[a.cmd](a)
 
 
 if __name__ == "__main__":
