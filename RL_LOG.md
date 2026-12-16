@@ -106,3 +106,52 @@ pass.
 
 **Cluster note.** Jupyter sessions are cancelled by the system after 31 to 41 minutes in 40 of 42 cases, whatever time was
 requested. Batch jobs are not affected.
+
+## 2026-12-16: Phase 1 setup
+
+**Decisions by Tomer.** Any Burst account may be used, so the 20 GPU-hour check-in from the plan no longer applies. The
+branch now lives on `TomerBenya/bach-gpt` (the original repo; Prajanya-g/bach-gpt is a fork of it). Prajanya cannot run or
+send anything, so the training-file list has to be recovered without him.
+
+**Faster RL code, same maths.** Each iteration spent most of its time waiting: seven separate draws per step that each
+made the CPU wait for the GPU, an attention cache that was copied at every step, and hand-written attention.
+
+| 128 rollouts per iteration, one A100 | s per iteration | GPU-h per 500-iteration run |
+|---|---|---|
+| old code (job 80683) | 5.70 | 0.79 |
+| old code, 2 runs sharing the GPU | 10.52 each | 0.73 |
+| new sampler and attention (job 80710) | 3.60 | 0.50 |
+| + TF32 matrix products | 2.35 | 0.33 |
+| + 3 runs sharing the GPU through NVIDIA MPS | 4.70 each | **0.22** |
+
+- Checks: the new sampler matches the full forward pass to 1e-5 and draws from the right distribution; on a toy task it
+  learns as well as the old one (+0.026 against +0.027, 6 seeds). On the A100, the log-probability recorded while sampling
+  and the one the trainer computes differ by at most 0.013 per step (mean 0.0005), far below the clip range of 0.2.
+- All Phase 1 runs use the new code, so they are compared with each other and not with the December 3 runs.
+
+**Scoring, one pipeline for every system (`export_midi.py`, `protocol_eval.py`, `audio_eval.py`, `compare.py`).**
+- Key, tempo and meter are read from the MIDI files with music21 9.1.0 through the same calls MidiCaps used. On the 512
+  real test pieces this reproduces MidiCaps' labels **100%** of the time (key, tempo and meter), so CK, CKD, TB and TBT mean
+  the same here as in the papers.
+- Our own verifier on the same real pieces: reward **0.866**, exact key 97.7%, instrument F1 0.816 (the caption only lists
+  the top five instruments), valid 96.9%. That is the reference for what the reward gives real music.
+- The published tempo scores carry no information about tempo control. A model that always writes 120 BPM gets TB 40.1 and
+  TBT 66.8 on our captions; Text2midi reports 39.7 and 65.8, InferAlign 39.4 and 62.6. Always writing 4/4 gets 82.2% of
+  the meters. Until Phase 3 our tempo and meter columns are these constants.
+
+**Base model, 512 test captions x 16 (job 80682, 0.13 GPU-h).** Leaked captions not removed yet. CK and CKD: 4 samples
+per caption.
+
+| Decoding | Reward | Exact key | Inst. F1 | Valid | Entropy | CK | CKD | Best-of-8 | Best-of-16 |
+|---|---|---|---|---|---|---|---|---|---|
+| T=1 | 0.294 | 14.6% | 0.558 | 73.7% | 2.96 | 14.6 | 21.2 | 0.671 | 0.767 |
+| T=0.9, top-k 30, top-p 0.95 | 0.254 | 17.2% | 0.536 | 57.2% | 2.20 | 17.6 | 24.7 | 0.669 | 0.769 |
+
+**Text2midi runner (`text2midi.py`, CPU job 80693).** It reproduces the authors' code and weights exactly (largest logit
+difference 0.0; 0.00002 with caching).
+- Their attention code splits the sequence into 8 consecutive blocks instead of 8 heads. In training the blocks were about
+  256 tokens long; in the released generation code they are an eighth of what has been written so far, so a new piece starts
+  almost without memory. On real dev pieces the released layout predicts the opening much worse (loss at token 16: 2.50
+  against 1.17; at token 192: 1.18 against 0.55).
+- We run both: "released" is what a user of the public code gets, "trained" uses the block length of training. We compare
+  against the stronger one.

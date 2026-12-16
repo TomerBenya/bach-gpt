@@ -1,0 +1,2 @@
+# Text2midi on the test captions with the attention blocks it was trained with; temperature 0.9 won on dev (0.531 against 0.521)
+t2m_test_trained python3 src/text2midi.py --split test --n 8 --windows trained --temperature 0.9 --batch 256 --workers $W --out runs/t2m_test_trained
