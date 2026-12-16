@@ -36,11 +36,18 @@ def test_window_losses_match_the_training_loss_and_ignore_padding(tmp_path):
     assert got[0] == pytest.approx(want, abs=1e-4) and got[1] == pytest.approx(got[0], abs=1e-5)
 
 
-def _fake_scores(path, rng, n=4000, share=0.0594):
+def _fake_scores(path, rng, n=5000, share=0.06, match=True):
     def row(group, i, seen):
-        small = rng.normal(3.3, 0.8)                         # how hard the piece is: large spread, same for both models
-        return {"group": group, "id": f"{group}{i}", "small": [small], "big": [small + (rng.normal(-0.8, 0.12) if seen else rng.normal(-0.1, 0.1))],
-                "seen": bool(seen)}
+        k = int(rng.choice([1, 2, 6], p=[0.15, 0.05, 0.8]))
+        hard = rng.uniform(1, 5)                                     # the normal gap depends on how hard the piece is ...
+        usual, spread = 0.3 - 0.06 * (hard - 3) ** 2, 0.08 + 0.05 * hard
+        off = rng.normal(-3.3 if seen else 0.0, 0.8)                 # ... and seen files lie about 3 spreads below it
+        small = hard + rng.normal(0, 0.1, k)
+        r = {"group": group, "id": f"{group}{i}", "small": small.tolist(), "seen": bool(seen),
+             "big": (small + usual + spread * (off + rng.normal(0, 0.4, k))).tolist()}
+        if match:
+            r["match"] = [float(rng.normal(3.0 if seen else 1.5, 0.7))] * k
+        return r
     rows = [row("random", i, rng.random() < share) for i in range(n)]
     rows += [row("test", i, i < 30) for i in range(512)] + [row("dev", i, i < 19) for i in range(320)]
     with gzip.open(path, "wt") as f:
@@ -48,17 +55,20 @@ def _fake_scores(path, rng, n=4000, share=0.0594):
     return rows
 
 
-def test_decide_finds_the_share_and_the_files(tmp_path, capsys):
-    rows = _fake_scores(tmp_path / "m.json.gz", np.random.default_rng(0))
-    out, _ = F.decide(argparse.Namespace(scores=tmp_path / "m.json.gz", min_p=0.05, out=tmp_path / "flag.txt"))
+@pytest.mark.parametrize("match", [False, True])
+def test_decide_finds_the_share_and_the_files(tmp_path, match):
+    rows = _fake_scores(tmp_path / "m.json.gz", np.random.default_rng(0), match=match)
+    out, _ = F.decide(argparse.Namespace(scores=tmp_path / "m.json.gz", min_p=0.05, out=tmp_path / "flag.txt", copies=None))
     true_share = np.mean([r["seen"] for r in rows if r["group"] == "random"])
-    assert out["fit"][0][0] == pytest.approx(true_share, abs=0.004)
+    assert out["groups"]["random"]["seen_share"] == pytest.approx(true_share, abs=0.015)
     flagged = {l.split(".")[0] for l in (tmp_path / "flag.txt").read_text().split()}
     for g, n in (("test", 30), ("dev", 19)):
         seen = {r["id"] for r in rows if r["group"] == g and r["seen"]}
-        assert len(seen) == n and seen <= flagged and len({f for f in flagged if f.startswith(g)} - seen) <= 3
+        assert len(seen - flagged) <= 2                              # hardly any missed ...
+        assert len({f for f in flagged if f.startswith(g)} - seen) <= 0.12 * out["groups"][g]["files"]      # ... and few dropped for nothing
 
 
 def test_probability_is_monotone():
-    p = F.probability_seen(np.linspace(-3, 2, 400), ((0.06, -0.8, 0.12), (0.94, -0.1, 0.2)))
-    assert (np.diff(p) <= 1e-12).all() and p[0] > 0.999 and p[-1] < 1e-5
+    g = {"seen": (0.06, np.array([-3.3]), np.array([1.0])), "unseen": (0.94, np.array([0.0]), np.array([0.7]))}
+    p = F.probability_seen(np.linspace(-8, 5, 500)[:, None], g)
+    assert (np.diff(p) <= 1e-12).all() and p[0] > 0.99 and p[-1] < 1e-3

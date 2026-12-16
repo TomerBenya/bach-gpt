@@ -8,16 +8,19 @@ of its training songs). Two models were trained on that same folder:
     compound_best.pt                       19M, 10 epochs, train loss 2.97 / validation 2.88
 
 Both find the same music hard, but the larger one has memorised much more of the folder. So the gap
-    s = loss(57M) - loss(19M)
-is about level for unseen files and much lower for training files, whatever the music is like.
+loss(57M) - loss(19M), compared with other music of the same difficulty, is much lower for training files.
+Second signal: the caption matching model was trained on the same files with their captions, so it matches
+those pairs better than it should.
 
-  python src/find_base_files.py score --src data/midicaps/lmd_full --out runs/membership.json.gz
-  python src/find_base_files.py decide runs/membership.json.gz --out data/base_files_flagged.txt
+  python src/find_base_files.py score  --src data/midicaps/lmd_full --out runs/membership.json.gz
+  python src/find_base_files.py match  runs/membership.json.gz --src data/midicaps/lmd_full
+  python src/find_base_files.py decide runs/membership.json.gz --copies runs/near_copies.npz --out data/base_files_flagged.txt
 
-score  : the gap for every test caption's file, the first dev candidates, and --random files from all of MidiCaps.
-decide : fit two normal distributions to the random files. Nothing tells the fit that 10,000 / 168,385 = 5.9% of
-         them are training files, so finding about that share is the check that the test works. Files whose
-         probability of being a training file is at least --min-p are written to --out (for make_splits.py).
+score  : both losses for every test caption's file, the first dev candidates, and --random files from all of MidiCaps.
+decide : fit two groups to the random files, without telling the fit how many to expect. LMD holds many near-copies
+         of the same song, and a near-copy of a training file counts as seen too. Check: a file with k near-copies
+         (near_copies.py) was seen with probability 1 - (1 - 5.94%)^(k + 1), which predicts the share of seen files.
+         Test and dev files that were seen with probability --min-p or more go to --out (for make_splits.py).
 """
 
 from __future__ import annotations
@@ -158,62 +161,109 @@ def match(a):
     print(f"added the caption match to {a.scores}")
 
 
-def normal(x, m, s):
-    return np.exp(-0.5 * ((x - m) / s) ** 2) / (s * np.sqrt(2 * np.pi))
+def unseen_curve(gap, hard, n_bins: int = 25):
+    """Typical gap of unseen music and its spread, as a function of how hard the music is (loss of the small model).
+    Training files only ever lie below, so both are read from the upper part of the data."""
+    o = np.argsort(hard)
+    w = max(min(200, len(o)), len(o) // n_bins)
+    xs, mid, sd = [], [], []
+    for a in range(0, len(o) - w + 1, max(1, w // 2)):
+        g = gap[o[a:a + w]]
+        m = np.median(g)
+        for _ in range(8):                                   # move to the middle of the upper group
+            s = max(0.05, np.percentile(g[g >= m], 68) - m)
+            m = np.median(g[g > m - s])
+        xs.append(np.median(hard[o[a:a + w]]))
+        mid.append(m)
+        sd.append(max(0.05, np.percentile(g[g >= m] - m, 68.3)))
+    return np.array(xs), np.array(mid), np.array(sd)
 
 
-def fit_two_normals(x: np.ndarray, steps: int = 500):
-    """EM for two normal distributions, started at the bottom and the middle of the data.
-    Returns ((share, mean, sd) of the lower one, (share, mean, sd) of the upper one)."""
-    m, s, w = np.array([np.quantile(x, 0.02), np.median(x)]), np.array([x.std(), x.std()]) / 2, np.array([0.1, 0.9])
+def standardized_gap(rows) -> np.ndarray:
+    """Per file: the gap between the two models in spreads of unseen music of the same difficulty, averaged over
+    its windows. Openings are treated separately; the models find them different from the rest."""
+    own = np.concatenate([[i] * len(r["big"]) for i, r in enumerate(rows)])
+    first = np.concatenate([[k == 0 for k in range(len(r["big"]))] for r in rows])
+    hard = np.concatenate([r["small"] for r in rows])
+    gap = np.concatenate([r["big"] for r in rows]) - hard
+    rnd = np.array([r["group"] == "random" for r in rows])[own]
+    z = np.zeros(len(gap))
+    for k in (first, ~first):
+        if k.any():
+            xs, mid, sd = unseen_curve(gap[k & rnd], hard[k & rnd])
+            z[k] = (gap[k] - np.interp(hard[k], xs, mid)) / np.interp(hard[k], xs, sd)
+    return np.bincount(own, z) / np.bincount(own)
+
+
+def gauss(x, m, s):
+    """Product of normal densities over the columns of x."""
+    return np.exp(-0.5 * (((x - m) / s) ** 2).sum(1)) / (np.prod(s) * (2 * np.pi) ** (x.shape[1] / 2))
+
+
+def fit_two_groups(x: np.ndarray, steps: int = 500) -> dict:
+    """EM for 'seen' and 'unseen', each a normal distribution with its own mean and spread per signal. Every column
+    must be lower for seen files. Started from the files in the lowest 5%."""
+    low = x[:, 0] <= np.quantile(x[:, 0], 0.05)
+    r = np.where(low, 0.95, 0.05)
     for _ in range(steps):
-        d = np.stack([w[k] * normal(x, m[k], s[k]) for k in (0, 1)]) + 1e-300
-        r = d / d.sum(0)
-        n = r.sum(1)
-        w, m = n / len(x), (r * x).sum(1) / n
-        s = np.sqrt((r * (x - m[:, None]) ** 2).sum(1) / n).clip(1e-3)
-    return tuple((float(w[k]), float(m[k]), float(s[k])) for k in (0, 1))
+        g = {}
+        for name, w in (("seen", r), ("unseen", 1 - r)):
+            m = (w[:, None] * x).sum(0) / w.sum()
+            g[name] = (w.mean(), m, np.sqrt((w[:, None] * (x - m) ** 2).sum(0) / w.sum()).clip(1e-3))
+        a, b = (g[k][0] * gauss(x, *g[k][1:]) + 1e-300 for k in ("seen", "unseen"))
+        r = a / (a + b)
+    return g
 
 
-def probability_seen(x: np.ndarray, fit) -> np.ndarray:
-    """Posterior of the lower component; below its mean the answer stays 'seen' (the tails of the fit cross again there)."""
-    (w0, m0, s0), (w1, m1, s1) = fit
-    a, b = w0 * normal(x, m0, s0) + 1e-300, w1 * normal(x, m1, s1) + 1e-300
-    p = a / (a + b)
-    p = np.where(x <= m0, np.maximum(p, 1 - 1e-6), p)
-    return np.where(x >= m1, np.minimum(p, 1e-6), p)
+def probability_seen(x: np.ndarray, g: dict) -> np.ndarray:
+    """Posterior of 'seen'. Signals beyond a group's centre are pulled back to it, so that more extreme values
+    never make the answer less certain."""
+    x = np.clip(x, g["seen"][1], g["unseen"][1])
+    a, b = (g[k][0] * gauss(x, *g[k][1:]) + 1e-300 for k in ("seen", "unseen"))
+    return a / (a + b)
 
 
 def decide(a):
     d = json.load(gzip.open(a.scores, "rt"))
     rows = [r for r in d["rows"] if r.get("big")]
-    for r in rows:
-        r["s"] = float(np.mean(r["big"]) - np.mean(r["small"]))
-    rnd = np.array([r["s"] for r in rows if r["group"] == "random"])
-    fit = fit_two_normals(rnd)
+    group = np.array([r["group"] for r in rows])
+    signals = [standardized_gap(rows)]
+    if all(r.get("match") for r in rows):
+        signals.append(-np.array([np.mean(r["match"]) for r in rows]))        # lower = better match = seen
+    x, p = np.stack(signals, 1), np.zeros(len(rows))
+    length = np.array([min(len(r["big"]), 3) for r in rows])                  # short pieces are noisier: fit them apart
+    for k in (1, 2, 3):
+        fit_on = (length == k) & (group == "random")
+        g = fit_two_groups(x[fit_on])
+        p[length == k] = probability_seen(x[length == k], g)
+        print(f"pieces with {k}{'+' if k == 3 else ''} windows, {fit_on.sum()} random files: " + "; ".join(
+            f"{n} {100 * w:.1f}% at {np.round(m, 2)} spread {np.round(s, 2)}" for n, (w, m, s) in g.items()))
+    out = {"groups": {}}
+    copies = None
+    if a.copies:
+        c = np.load(a.copies)
+        by = dict(zip(c["ids"], c["copies"]))
+        copies = np.array([by[r["id"]] for r in rows])
     share = N_TRAIN_FILES / d["files_total"]
-    (w0, m0, s0), (w1, m1, s1) = fit
-    print(f"random files: {len(rnd)}")
-    print(f"  lower group: {100 * w0:.2f}% of files, gap {m0:+.3f} (sd {s0:.3f})      expected share of training files {100 * share:.2f}%")
-    print(f"  upper group: {100 * w1:.2f}% of files, gap {m1:+.3f} (sd {s1:.3f})")
-    out = {"fit": fit, "expected_share": share, "groups": {}}
-    flagged = []
-    for g in ("test", "dev", "random"):
-        rs = [r for r in rows if r["group"] == g]
-        p = probability_seen(np.array([r["s"] for r in rs]), fit)
-        for r, q in zip(rs, p):
-            r["p"] = float(q)
-        flag = p >= a.min_p
-        out["groups"][g] = {"files": len(rs), "flagged": int(flag.sum()), "expected_seen": float(p.sum()),
-                            "expected_missed": float(p[~flag].sum()), "unclear_5_to_95": int(((p > 0.05) & (p < 0.95)).sum())}
-        print(f"  {g}: {len(rs)} files, {flag.sum()} flagged (p >= {a.min_p}), {p.sum():.1f} expected training files, "
-              f"{p[~flag].sum():.2f} expected to be missed, {out['groups'][g]['unclear_5_to_95']} unclear")
-        flagged += [r["id"] for r, f in zip(rs, flag) if f]
-    missing = [r["id"] for r in d["rows"] if not r.get("big") and r["group"] != "random"]
-    print(f"  not scored (does not parse): {len(missing)}")
+    print(f"share of MidiCaps the base model was trained on: {100 * share:.2f}%")
+    for name in ("random", "test", "dev"):
+        k = group == name
+        flag = p[k] >= a.min_p
+        o = {"files": int(k.sum()), "seen_share": float(p[k].mean()), "flagged": int(flag.sum()),
+             "expected_missed": float(p[k][~flag].sum()), "unclear": int(((p[k] > 0.05) & (p[k] < 0.95)).sum())}
+        if copies is not None:
+            o["share_predicted_from_copies"] = float((1 - (1 - share) ** (copies[k] + 1)).mean())
+            o["seen_share_by_copies"] = {lab: [int((k & q).sum()), float(p[k & q].mean())] for lab, q in
+                                         (("0", copies == 0), ("1-2", (copies > 0) & (copies < 3)), ("3-9", (copies > 2) & (copies < 10)),
+                                          ("10+", copies > 9)) if (k & q).any()}
+        out["groups"][name] = o
+        print(f"  {name}: " + json.dumps(o))
     if a.out:
+        flagged = [r["id"] for r, q, n in zip(rows, p, group) if q >= a.min_p and n != "random"]
         a.out.write_text("".join(f"{n}.mid\n" for n in flagged))
-        print(f"wrote {len(flagged)} flagged files to {a.out}")
+        print(f"wrote {len(flagged)} flagged test and dev files to {a.out}")
+    for r, q in zip(rows, p):
+        r["p"] = float(q)
     return out, rows
 
 
@@ -241,6 +291,7 @@ def main():
     d = sub.add_parser("decide")
     d.add_argument("scores", type=Path)
     d.add_argument("--min-p", type=float, default=0.05)
+    d.add_argument("--copies", type=Path, help="runs/near_copies.npz: check the result against the number of near-copies")
     d.add_argument("--out", type=Path)
     a = p.parse_args()
     {"score": score, "match": match, "decide": decide}[a.cmd](a)
