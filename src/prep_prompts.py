@@ -7,7 +7,8 @@ Streams line by line when the file is JSON Lines, so memory stays small.
 import json
 import sys
 
-KEEP = ("location", "caption", "key", "instrument_summary", "instrument_numbers_sorted", "test_set")
+KEEP = ("location", "caption", "key", "instrument_summary", "instrument_numbers_sorted", "test_set",
+        "tempo", "time_signature")
 
 
 def rows(path):

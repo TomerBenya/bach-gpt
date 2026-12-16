@@ -1,0 +1,91 @@
+"""The scoring code every system goes through."""
+import io
+import sys
+from pathlib import Path
+
+import numpy as np
+import pretty_midi
+import pytest
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import audio_eval as A  # noqa: E402
+import export_midi as X  # noqa: E402
+import protocol_eval as E  # noqa: E402
+import rewards as R  # noqa: E402
+
+
+def midi_bytes(pitches, bpm=120.0, drums=False):
+    pm = pretty_midi.PrettyMIDI(initial_tempo=bpm)
+    inst = pretty_midi.Instrument(0)
+    for i, p in enumerate(pitches):
+        inst.notes.append(pretty_midi.Note(80, p, i * 0.25, i * 0.25 + 0.24))
+    pm.instruments.append(inst)
+    if drums:
+        d = pretty_midi.Instrument(0, is_drum=True)
+        d.notes += [pretty_midi.Note(90, 42, i * 0.25, i * 0.25 + 0.1) for i in range(40)]
+        pm.instruments.append(d)
+    b = io.BytesIO()
+    pm.write(b)
+    return b.getvalue()
+
+
+def test_tempo_bins_follow_the_published_borders():
+    assert [E.tempo_bin(b) for b in (39, 40, 41, 60, 61, 110, 111, 120, 140, 141, 211)] == [0, 0, 1, 1, 2, 4, 5, 5, 5, 6, 8]
+
+
+def test_relative_keys():
+    assert E.relative(0, False) == (9, True)        # C major <-> A minor
+    assert E.relative(9, True) == (0, False)
+    assert E.relative(6, True) == (9, False)        # F# minor <-> A major
+
+
+def test_first_tempo_is_read_from_the_file():
+    assert E.first_tempo(midi_bytes([60, 62, 64], bpm=97.0)) == pytest.approx(97.0, abs=0.01)
+
+
+def test_score_file_key_tempo_and_meter(monkeypatch):
+    monkeypatch.setattr(E, "music21_key", lambda d: ((9, True), "4/4"))          # pretend music21 said A minor, 4/4
+    lab = {"key": "C major", "tempo": 135, "time_signature": "3/4", "instrument_summary": ["Piano"], "instrument_numbers_sorted": [0]}
+    r = E.score_file((midi_bytes([57, 60, 64, 69, 72, 76] * 10, bpm=120), lab, 10))
+    assert (r["ck"], r["ckd"], r["tb"], r["tbt"], r["ts_ok"]) == (0.0, 1.0, 1.0, 1.0, 0.0)
+    r = E.score_file((b"not midi", lab, 10))
+    assert r["valid"] == 0 and r["reward"] == 0 and r["tb"] == 0.0
+
+
+def test_exported_midi_scores_like_the_original_steps():
+    """Scoring from the exported file must agree with scoring the compound steps directly."""
+    from compound import encode_compound
+    pm = pretty_midi.PrettyMIDI(io.BytesIO(midi_bytes([57, 60, 64, 69, 72, 76, 59, 62] * 12, drums=True)))
+    steps = encode_compound(pm)
+    t = R.Target(9, True, frozenset({0, R.DRUMS}))
+    direct = R.reward_from_steps(steps, t).as_dict()
+    again = R.reward(pretty_midi.PrettyMIDI(io.BytesIO(X.steps_to_bytes(steps))), t).as_dict()
+    for k in ("reward", "key", "instruments", "valid", "n_notes", "n_families"):
+        assert direct[k] == again[k], k
+
+
+def test_frechet_distance():
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=(4000, 5))
+    assert A.frechet(a, a) == pytest.approx(0.0, abs=1e-6)
+    assert A.frechet(a, a + 2.0) == pytest.approx(20.0, abs=1e-6)                # mean shift of 2 in 5 dimensions
+    assert A.frechet(a, rng.normal(size=(4000, 5)) * 2) == pytest.approx(5.0, abs=0.5)   # sd 1 vs 2: 5 * (2 - 1)^2
+
+
+def test_clap_windows_and_vggish_frames():
+    sr = A.SR
+    assert [len(w) // sr for w in A.clap_windows(np.zeros(25 * sr))] == [10, 10, 5]
+    assert [len(w) // sr for w in A.clap_windows(np.zeros(22 * sr))] == [10, 10]      # a 2 s rest is dropped
+    assert [len(w) // sr for w in A.clap_windows(np.zeros(2 * sr))] == [2]            # unless it is the whole piece
+    f = A.vggish_frames(np.random.default_rng(0).normal(size=A.SR_VGG * 5).astype(np.float32))
+    assert f.shape == (5, 96, 64) and np.isfinite(f).all()
+
+
+def test_clap_score_averages_windows_and_counts_silence_as_zero():
+    text = np.eye(3, 512, dtype=np.float32)
+    z = {"clap_n": np.array([2, 0, 1]), "caption": np.array([0, 1, 2]), "text": text,
+         "clap": np.stack([text[0], text[1], text[2]])}
+    cos, top = A.clap_per_file(z)
+    assert cos.tolist() == [0.5, 0.0, 1.0] and top[1] == 0 and top[2] == 1
+    assert A.pick(dict(z, vgg=None), "clap", [True, False, False]).shape == (2, 512)
