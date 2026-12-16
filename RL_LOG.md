@@ -241,6 +241,8 @@ difference.
 - The lead is the same on the 351 captions nobody tuned on (+0.227 [+0.209, +0.244]) and on the 290 whose song has no
   near-copy in MidiCaps (+0.236 [+0.216, +0.256]). Text2midi does not score better on songs it has seen versions of
   (-0.003 [-0.036, +0.032]).
+- Run exactly as its public code does it ("released" blocks, job 80796, 1.37 GPU-h, 1 sample per caption, T=1), Text2midi gets
+  reward 0.426, exact key 26.3%, instrument F1 0.543, valid 95.1%. We compare against the stronger mode.
 - GRPO was trained on this reward and Text2midi was not, so the checks the reward never saw matter more (next table).
 
 **Checks the reward never saw** (4 samples per caption; jobs 80711, 80804 to 80808 on CPU, 80814 on GPU, 0.06 GPU-h). CK is the
@@ -264,6 +266,22 @@ LAION-CLAP and FAD are measured on rendered audio (first 40 s), FAD against 2,00
 - GRPO does not pay for its gain with sound: LAION-CLAP goes up by 0.05 over the base model and FAD stays level.
 - **Dropping the KL penalty does:** FAD rises from 1.53 to 2.52. That confirms the entropy finding above with a measure nobody
   optimised.
+- **Where the FAD gap comes from.** Real test pieces sent through our tokenizer and back show the best this setup could sound
+  (job 80816, CPU). FAD over the first 20 s compares systems at equal length (job 80826, from the saved embeddings):
+
+  | | FAD, up to 40 s | FAD, first 20 s | LAION-CLAP |
+  |---|---|---|---|
+  | Real pieces | 0.12 | 0.12 | 0.423 |
+  | Text2midi | 0.63 | **0.41** | 0.334 |
+  | Real pieces through our tokenizer | 0.65 | 0.60 | 0.393 |
+  | ... and cut to 384 steps | 1.22 | 0.77 | 0.345 |
+  | Base model | 1.59 | 1.17 | 0.293 |
+  | GRPO, 3 seeds | 1.53 ± 0.14 | 1.22 ± 0.13 | 0.345 ± 0.002 |
+  | GRPO without KL penalty | 2.52 ± 0.37 | 2.44 ± 0.22 | 0.345 ± 0.007 |
+
+  At equal length about half of our distance to real music is the tokenizer (0.12 to 0.60), and most of the rest is the model
+  (0.77 to 1.22). Text2midi already sounds better than our tokenizer allows. **No RL on the current setup can beat it on sound;
+  that needs the new tokenizer and base model of Phase 3, or RL on Text2midi itself (Phase 4).**
 - **A fairer ceiling for the key:** real pieces sent through our tokenizer and cut to 384 steps, the length we generate, match
   their own caption's key 65.7% of the time and get a reward of 0.678 (uncut: 93.8% and 0.854). GRPO's 62.6% and 0.731 are
   already about there, so longer pieces are worth more than a higher key score at this length (job 80816).
