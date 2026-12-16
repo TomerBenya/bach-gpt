@@ -241,8 +241,32 @@ difference.
 - The lead is the same on the 351 captions nobody tuned on (+0.227 [+0.209, +0.244]) and on the 290 whose song has no
   near-copy in MidiCaps (+0.236 [+0.216, +0.256]). Text2midi does not score better on songs it has seen versions of
   (-0.003 [-0.036, +0.032]).
-- Limits of this comparison: GRPO was trained on this reward and Text2midi was not, and our pieces are shorter. The checks the
-  reward never saw follow below.
+- GRPO was trained on this reward and Text2midi was not, so the checks the reward never saw matter more (next table).
+
+**Checks the reward never saw** (4 samples per caption; jobs 80711, 80804 to 80808 on CPU, 80814 on GPU, 0.06 GPU-h). CK is the
+papers' key score with music21. "Second detector" finds the key with other profiles (Krumhansl-Kessler) than the reward.
+LAION-CLAP and FAD are measured on rendered audio (first 40 s), FAD against 2,000 other real test pieces; lower is better.
+
+| | CK | Key, second detector | LAION-CLAP | FAD (VGGish) | FAD (CLAP) | Tempo (TB) | Meter | Length |
+|---|---|---|---|---|---|---|---|---|
+| Real pieces | 100 | 69.2% | 0.423 | 0.12 | 0.010 | 100% | 100% | 189 s |
+| Base model | 14.6 | 13.3% | 0.293 | 1.59 | 0.269 | 39.9% (constant) | 81.6% (constant) | 15 s |
+| GRPO, 3 seeds | **63.7 ± 1.7** | **48.4 ± 0.8%** | 0.345 ± 0.002 | 1.53 ± 0.14 | 0.240 ± 0.017 | 39.9% (constant) | 81.6% (constant) | 25 s |
+| GRPO without KL penalty | 72.7 ± 1.1 | 52.3 ± 7.4% | 0.345 ± 0.007 | **2.52 ± 0.37** | 0.252 ± 0.010 | constant | constant | 33 s |
+| Dr. GRPO, matched KL | 61.8 ± 1.0 | 50.4 ± 1.3% | 0.345 ± 0.004 | 1.56 ± 0.18 | 0.236 ± 0.003 | constant | constant | 23 s |
+| Text2midi | 39.0 | 37.0% | 0.334 | **0.63** | **0.065** | **64.7%** | **95.3%** | 44 s |
+| GRPO minus Text2midi | +24.7 [+21.5, +27.9] | +11.3 [+7.9, +14.6] | +0.012 [+0.005, +0.019] | +0.90 | +0.175 | -24.8 [-30.0, -19.7] | -13.8 [-16.9, -10.8] | |
+
+- **GRPO follows the caption's key better by every detector, but the lead halves with the second one** (+11 points instead of +24).
+  Part of the gain is fitted to the key finder in the reward. The paper has to report both.
+- **Text2midi sounds much closer to real music** (FAD 0.63 against 1.53) and follows tempo and meter, which our tokenizer cannot
+  express. GRPO neither causes nor repairs this: the base model starts at 1.59.
+- GRPO does not pay for its gain with sound: LAION-CLAP goes up by 0.05 over the base model and FAD stays level.
+- **Dropping the KL penalty does:** FAD rises from 1.53 to 2.52. That confirms the entropy finding above with a measure nobody
+  optimised.
+- **A fairer ceiling for the key:** real pieces sent through our tokenizer and cut to 384 steps, the length we generate, match
+  their own caption's key 65.7% of the time and get a reward of 0.678 (uncut: 93.8% and 0.854). GRPO's 62.6% and 0.731 are
+  already about there, so longer pieces are worth more than a higher key score at this length (job 80816).
 
 **Offline methods, settings chosen on dev** (job 80742, 0.79 GPU-h; training data: 10,000 captions x 8 base samples; seed 0; 256
 dev captions x 8). The base model gets 0.309 in the in-training check (first 64 dev captions x 4).
