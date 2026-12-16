@@ -35,6 +35,13 @@ line() { echo "$1 python3 src/$2 $C --out runs/$1 && python3 src/rl_generate.py 
   for al in 0.01 0.02; do n=tune_rdpo_b0.03_a$al; line $n "rl_dpo.py --data $DATA --loss rdpo --beta 0.03 --alpha $al --lr 1e-5 --seed 0" "$DEV" dev_; done
 } > tune_offline3.txt
 
+# 1d. Best setting of each with 4 epochs = 1,232 updates (2 epochs = 616; GRPO makes 1,000)
+{
+  n=tune_dpo_lr1e-5_b0.003_e4; line $n "rl_dpo.py --data $DATA --loss dpo --beta 0.003 --lr 1e-5 --epochs 4 --seed 0" "$DEV" dev_
+  n=tune_ipo_b0.001_e4; line $n "rl_dpo.py --data $DATA --loss ipo --beta 0.001 --lr 1e-5 --epochs 4 --seed 0" "$DEV" dev_
+  n=tune_rdpo_b0.03_a0.02_e4; line $n "rl_dpo.py --data $DATA --loss rdpo --beta 0.03 --alpha 0.02 --lr 1e-5 --epochs 4 --seed 0" "$DEV" dev_
+} > tune_offline4.txt
+
 # 2. GRPO family: main setting fixed (lr 1e-5, 16 captions x 8, 500 iterations), one change each, 3 seeds per list
 G="rl_grpo.py --lr 1e-5 --iters 500 --prompts-per-iter 16 --group 8 --eval-every 50 --save-every 500"
 variant() { for s in 0 1 2; do line $1_s$s "$G $2 --seed $s" "$TEST" eval_; done > $1.txt; }
@@ -46,4 +53,8 @@ variant p1_grpo_kl01   "--kl-beta 0.1"
 # Dr. GRPO's raw advantages are about 3.5 times smaller, so the same KL weight holds it back (it levels off at a KL of
 # 0.047 instead of 0.154). Same balance as in GRPO:
 variant p1_drgrpo_kl006 "--adv-norm none --kl-beta 0.006"
+
+# 3. Offline methods with the settings chosen on dev, 3 seeds
+offline() { for s in 0 1 2; do line $1_s$s "$2 --data $DATA --seed $s" "$TEST" eval_; done > $1.txt; }
+offline p1_bc "rl_bc.py --lr 3e-5 --min-reward 0.75"
 wc -l *.txt
