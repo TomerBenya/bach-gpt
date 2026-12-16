@@ -117,7 +117,7 @@ def test_grpo_can_learn_through_the_prefix_alone():
 
     def avg():
         with torch.no_grad():
-            return torch.stack([reward(P.sample(policy, proj(temb), 24)).mean() for _ in range(8)]).mean()
+            return torch.stack([reward(P.sample(policy, proj(temb), 24)).mean() for _ in range(60)]).mean()
 
     before = avg()
     for _ in range(120):

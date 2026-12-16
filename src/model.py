@@ -177,7 +177,6 @@ class CausalSelfAttention(nn.Module):
             k = torch.cat([past_k, k], dim=2)
             v = torch.cat([past_v, v], dim=2)
 
-        att = (q @ k.transpose(-2, -1)) * self.scale
         Tk = k.size(2)
         past_len = Tk - Tq
         key_pos = torch.arange(Tk, device=x.device).unsqueeze(0)
@@ -185,11 +184,20 @@ class CausalSelfAttention(nn.Module):
             torch.arange(Tq, device=x.device).unsqueeze(1) + past_len
         )
         causal = key_pos <= query_pos
-        att = att.masked_fill(~causal.unsqueeze(0).unsqueeze(0), float("-inf"))
-        att_weights = F.softmax(att, dim=-1)
-        att_weights = self.attn_drop(att_weights)
-
-        out = att_weights @ v
+        if return_attn:
+            att = (q @ k.transpose(-2, -1)) * self.scale
+            att = att.masked_fill(~causal.unsqueeze(0).unsqueeze(0), float("-inf"))
+            att_weights = F.softmax(att, dim=-1)
+            att_weights = self.attn_drop(att_weights)
+            out = att_weights @ v
+        else:
+            # Same result without building the (Tq, Tk) weight matrices: faster and far less memory.
+            out = F.scaled_dot_product_attention(
+                q, k, v,
+                attn_mask=None if past_len == 0 or Tq == 1 else causal,
+                is_causal=past_len == 0 and Tq > 1,
+                dropout_p=self.attn_drop.p if self.training else 0.0,
+            )
         out = out.transpose(1, 2).contiguous().view(B, Tq, C)
         out = self.resid_drop(self.proj(out))
         present = (k, v) if use_cache else None

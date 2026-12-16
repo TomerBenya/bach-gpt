@@ -109,7 +109,7 @@ def test_generate_dpo_grpo_end_to_end(monkeypatch, tmp_path):
                              "--lr", "1e-3", "--max-steps", "40", "--out", str(out)])
     losses = [json.loads(l)["loss"] for l in (out / "log.jsonl").read_text().splitlines() if "loss" in json.loads(l)]
     assert (out / "policy_final.pt").exists() and len(losses) == 16        # 32 captions / 4 per batch x 2 epochs
-    assert sum(losses[-4:]) < sum(losses[:4])                             # the likelihood of the chosen samples rises
+    assert sum(losses[8:]) < sum(losses[:8])         # second epoch against the first: the same samples, now likelier
 
     out = tmp_path / "grpo"
     run(monkeypatch, rl_grpo, ["--iters", "3", "--prompts-per-iter", "4", "--group", "4", "--max-steps", "40",

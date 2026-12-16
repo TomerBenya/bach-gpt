@@ -23,15 +23,56 @@ def prefix(B, K=8, d=64, seed=1):
     return torch.randn(B, K, d) * 0.5
 
 
-def test_cached_forward_matches_full_forward():
+def test_step_decoder_matches_full_forward():
     g = tiny()
-    x = torch.randn(2, 20, 64)
+    steps = P.canonicalize(torch.stack([torch.randint(0, n, (2, 9)) for n in AXIS_SIZES], -1))
+    x = torch.cat([torch.randn(2, 12, 64), P.step_embeds(g, steps)], 1)
     full = P.forward_full(g, x)
-    l1, past = P.forward_cached(g, x[:, :12], 0)
-    l2, _ = P.forward_cached(g, x[:, 12:], 12, past)
-    for a in range(N_AXES):
-        cached = torch.cat([l1[a], l2[a]], dim=1)
-        assert torch.allclose(cached, full[a], atol=1e-5)
+    dec = P.StepDecoder(g, 2, 21)
+    got = [dec.forward(x[:, :12])]
+    for t in range(9):
+        assert torch.allclose(dec.embed(steps[:, t]), x[:, 12 + t:13 + t], atol=1e-6)
+        got.append(dec.forward(dec.embed(steps[:, t])))
+    for t, l in enumerate(got):
+        for a, n in enumerate(AXIS_SIZES):
+            assert torch.allclose(l[:, a, :n], full[a][:, 11 + t], atol=1e-5)
+            assert (l[:, a, n:] == float("-inf")).all()
+
+
+def test_builtin_attention_matches_the_explicit_one():
+    """The branch used for speed against the one that returns the weights, with and without a cache."""
+    from model import CausalSelfAttention
+    torch.manual_seed(0)
+    att = CausalSelfAttention(64, 4, 32, 0.0).eval()
+    x = torch.randn(3, 20, 64)
+    slow, _, _ = att(x, return_attn=True)
+    fast, w, kv = att(x, use_cache=True)
+    assert w is None and torch.allclose(slow, fast, atol=1e-6)
+    _, _, past = att(x[:, :7], use_cache=True)
+    for n in (1, 13):
+        part, _, _ = att(x[:, 7:7 + n], past_kv=past)
+        assert torch.allclose(part, slow[:, 7:7 + n], atol=1e-6)
+
+
+def test_draw_follows_the_distribution():
+    torch.manual_seed(0)
+    p = torch.tensor([[0.5, 0.3, 0.15, 0.05, 0.0], [0.01, 0.0, 0.0, 0.0, 0.99]])
+    n = 200000
+    d = P.draw(p.log().expand(n, 2, 5))
+    freq = torch.stack([torch.bincount(d[:, r], minlength=5) / n for r in (0, 1)])
+    assert (freq[p == 0] == 0).all()
+    assert torch.allclose(freq, p, atol=0.005)
+
+
+def test_truncation_only_keeps_the_top_tokens():
+    """Top-k and top-p on the joint (padded) logits behave as they would on each axis alone."""
+    torch.manual_seed(0)
+    l = torch.randn(4, 3, 10)
+    l[:, 1, 6:] = float("-inf")                       # an axis with 6 values, padded to 10
+    for k, q in ((3, 1.0), (0, 0.7), (4, 0.8), (8, 1.0)):
+        joint = P._process_logits(l, 0.9, k, q)
+        assert torch.allclose(joint[:, 1, :6].softmax(-1), P._process_logits(l[:, 1, :6], 0.9, k, q).softmax(-1))
+        assert (joint[:, 1, 6:] == float("-inf")).all()
 
 
 def test_sampler_logp_equals_teacher_forced_logp():

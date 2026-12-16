@@ -29,7 +29,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List
 
 import torch
 import torch.nn.functional as F
@@ -81,18 +81,51 @@ def step_embeds(gpt, steps: torch.Tensor) -> torch.Tensor:
     return x
 
 
-def forward_cached(gpt, x: torch.Tensor, start_pos: int,
-                   past: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None):
-    """Incremental forward over embeddings x: (B, Tq, d). Returns (logits list, present)."""
-    B, Tq, _ = x.shape
-    pos = torch.arange(start_pos, start_pos + Tq, device=x.device).unsqueeze(0)
-    h = gpt.drop(x + gpt.wpe(pos))
-    present = []
-    for i, block in enumerate(gpt.blocks):
-        h, _, kv = block(h, use_cache=True, past_kv=None if past is None else past[i])
-        present.append(kv)
-    h = gpt.ln_f(h)
-    return [head(h) for head in gpt.heads], present
+class StepDecoder:
+    """KV-cached decoding, one step at a time. Same function as forward_full, built for speed:
+    the cache is allocated once, and the 7 embedding tables and the 7 heads are one matrix each."""
+
+    def __init__(self, gpt, batch: int, max_len: int):
+        cfg, w = gpt.config, gpt.heads[0].weight
+        self.gpt, self.len = gpt, 0
+        self.cache = [torch.empty(2, batch, cfg.n_heads, max_len, cfg.d_model // cfg.n_heads, device=w.device, dtype=w.dtype)
+                      for _ in gpt.blocks]
+        self.emb = torch.cat([e.weight for e in gpt.input_embeds])          # (sum of axis sizes, d)
+        self.head = torch.cat([h.weight for h in gpt.heads])
+        sizes = torch.tensor(cfg.axis_sizes, device=w.device)
+        self.offset = sizes.cumsum(0) - sizes
+        # (axis, value) -> column of the joint logits. Values an axis does not have point at an extra -inf column.
+        v = torch.arange(int(sizes.max()), device=w.device)
+        self.column = torch.where(v < sizes[:, None], self.offset[:, None] + v, sizes.sum())
+
+    def embed(self, step: torch.Tensor) -> torch.Tensor:
+        """(B, N_AXES) -> (B, 1, d), same as step_embeds."""
+        return self.emb[step + self.offset].sum(1, keepdim=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Append embeddings x (B, T, d); returns logits (B, N_AXES, largest axis) for the next step."""
+        B, T, C = x.shape
+        s, e = self.len, self.len + T
+        assert s == 0 or T == 1, "only the first call may hold several positions"
+        self.len = e
+        h = x + self.gpt.wpe.weight[s:e]
+        for block, kv in zip(self.gpt.blocks, self.cache):
+            a = block.attn
+            q, k, v = a.qkv(block.ln1(h)).view(B, T, 3, a.n_heads, a.head_dim).permute(2, 0, 3, 1, 4)
+            kv[0, :, :, s:e] = k
+            kv[1, :, :, s:e] = v
+            out = F.scaled_dot_product_attention(q, kv[0, :, :, :e], kv[1, :, :, :e], is_causal=T > 1)
+            h = h + a.proj(out.transpose(1, 2).reshape(B, T, C))
+            h = h + block.mlp(block.ln2(h))
+        flat = self.gpt.ln_f(h[:, -1]) @ self.head.T
+        return F.pad(flat, (0, 1), value=float("-inf"))[:, self.column].float()
+
+
+def draw(logprobs: torch.Tensor) -> torch.Tensor:
+    """One exact draw per row of (..., V) log-probabilities (Gumbel-max).
+    torch.multinomial would do, but it makes the CPU wait for the GPU twice per call."""
+    q = torch.empty_like(logprobs).exponential_().clamp_min_(6e-8)
+    return (logprobs - q.log()).argmax(-1)
 
 
 def forward_full(gpt, x: torch.Tensor) -> List[torch.Tensor]:
@@ -152,44 +185,31 @@ def sample(gpt, prefix: torch.Tensor, max_steps: int, temperature: float = 1.0,
     B, K, _ = prefix.shape
     device = prefix.device
     max_steps = min(max_steps, gpt.config.block_size - K - 1)
-    x = torch.cat([prefix, step_embeds(gpt, bos_steps(B, device))], dim=1)
-    logits, past = forward_cached(gpt, x, 0)
-    cur = K + 1
-    done = torch.zeros(B, dtype=torch.bool, device=device)
-    sent = SENT.to(device)
+    dec = StepDecoder(gpt, B, K + 1 + max_steps)
+    active, sent = ACTIVE.to(device), SENT.to(device)
     pad_step = sent.clone()
     pad_step[0] = STEP_PAD
+    done = torch.zeros(B, dtype=torch.bool, device=device)
     all_steps, all_mask, all_logp = [], [], []
-    truncated = temperature != 1.0 or top_k > 0 or top_p < 1.0
-    for _ in range(max_steps):
-        chosen, lps = [], []
-        for a in range(N_AXES):
-            la = logits[a][:, -1, :].float()
-            if truncated and la.device.type == "mps":
-                # The truncation ops (topk / sort / cumsum / scatter) made memory
-                # balloon on a Mac when run on MPS (cause not isolated). These
-                # tensors are tiny (B x vocab), so truncate and sample on the CPU.
-                la = la.cpu()
-            la = _process_logits(la, temperature, top_k, top_p)
-            logprobs = F.log_softmax(la, dim=-1)
-            v = torch.multinomial(logprobs.exp(), 1).squeeze(-1)
-            chosen.append(v.to(device))
-            lps.append(logprobs.gather(-1, v.unsqueeze(-1)).squeeze(-1).to(device))
-        step = torch.stack(chosen, -1)                       # (B, N_AXES)
-        act = active_mask(step[:, 0])
-        step = torch.where(act, step, sent.expand_as(step))
-        lp = (torch.stack(lps, -1) * act).sum(-1)
+    x = torch.cat([prefix, step_embeds(gpt, bos_steps(B, device))], dim=1)
+    for t in range(max_steps):
+        logprobs = F.log_softmax(_process_logits(dec.forward(x), temperature, top_k, top_p), dim=-1)   # (B, N_AXES, V)
+        step = draw(logprobs)
+        lps = logprobs.gather(-1, step.unsqueeze(-1)).squeeze(-1)
+        act = active[step[:, 0]]
         alive = ~done
-        step = torch.where(alive.unsqueeze(-1), step, pad_step.expand_as(step))
+        step = torch.where(alive.unsqueeze(-1), torch.where(act, step, sent), pad_step)
         all_steps.append(step)
         all_mask.append(alive)
-        all_logp.append(torch.where(alive, lp, torch.zeros_like(lp)))
-        done = done | (alive & ((step[:, 0] == STEP_EOS) | (step[:, 0] == STEP_PAD)))
-        if bool(done.all()):
+        all_logp.append((lps * act).sum(-1) * alive)
+        done = done | (step[:, 0] == STEP_EOS) | (step[:, 0] == STEP_PAD)
+        if t % 16 == 15 and bool(done.all()):                # asking the GPU every step would slow it down
             break
-        logits, past = forward_cached(gpt, step_embeds(gpt, step.unsqueeze(1)), cur, past)
-        cur += 1
-    return Rollout(torch.stack(all_steps, 1), torch.stack(all_mask, 1), torch.stack(all_logp, 1))
+        if t + 1 < max_steps:
+            x = dec.embed(step)
+    mask = torch.stack(all_mask, 1)
+    T = int(mask.any(0).sum())                               # drop the steps after the last piece ended
+    return Rollout(torch.stack(all_steps, 1)[:, :T], mask[:, :T], torch.stack(all_logp, 1)[:, :T])
 
 
 def sequence_logprob(gpt, prefix: torch.Tensor, steps: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
