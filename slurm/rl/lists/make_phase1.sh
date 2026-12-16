@@ -57,6 +57,9 @@ variant p1_drgrpo_kl006 "--adv-norm none --kl-beta 0.006"
 # 3. Offline methods with the settings chosen on dev, 3 seeds
 offline() { for s in 0 1 2; do line $1_s$s "$2 --data $DATA --seed $s" "$TEST" eval_; done > $1.txt; }
 offline p1_bc "rl_bc.py --lr 3e-5 --min-reward 0.75"
+offline p1_dpo "rl_dpo.py --loss dpo --beta 0.003 --lr 1e-5 --epochs 4"
+offline p1_ipo "rl_dpo.py --loss ipo --beta 0.001 --lr 1e-5 --epochs 2"
+offline p1_rdpo "rl_dpo.py --loss rdpo --beta 0.03 --alpha 0.02 --lr 1e-5 --epochs 4"
 
 # 4. Checks the reward never saw, from the exported MIDI files (run 13_score.slurm first)
 I='python3 src/rl_independent_eval.py --prompts $PROMPTS --workers $W --drop splits/test_leaked.txt'
@@ -65,4 +68,5 @@ runs() { for v in "$@"; do for s in 0 1 2; do echo -n " runs/eval_${v}_s$s"; don
   echo "indep_ref $I runs/real_test runs/base_eval_t1 runs/base_eval_t09 runs/t2m_test_trained"
   echo "indep_grpo $I$(runs p1_grpo p1_drgrpo p1_grpo_nogate p1_grpo_kl0 p1_grpo_kl01 p1_drgrpo_kl006)"
 } > indep1.txt
+echo "indep_offline $I runs/real_roundtrip384 runs/t2m_test_released$(runs p1_bc p1_dpo p1_ipo p1_rdpo)" > indep2.txt
 wc -l *.txt
