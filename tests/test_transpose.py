@@ -52,6 +52,14 @@ def test_notes_never_leave_the_range():
     assert notes(moved, False)[0][1] - notes(high, False)[0][1] == -11
 
 
+def test_samples_from_before_the_sampler_fix_are_refused():
+    steps = encode_compound(piece(0, False))
+    i = next(i for i, s in enumerate(steps) if s[0] == STEP_NOTE)
+    steps[i] = [STEP_NOTE, T.SENTINELS[1]] + list(steps[i][2:])
+    with pytest.raises(ValueError, match="without a pitch"):
+        T.transpose(steps, 1)
+
+
 def test_output_feeds_cloning_and_dpo(tmp_path):
     from rl_bc import select_best
     from rl_dpo import build_pairs

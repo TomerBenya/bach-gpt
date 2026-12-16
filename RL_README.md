@@ -31,15 +31,16 @@ caption's key and instruments, and compares against best-of-N.
 | `src/near_copies.py` | Near-copies of the same song in MidiCaps, so that versions of training songs do not stay in the test set |
 | `src/bench_rl.py` | Seconds per part of a GRPO iteration, and sampler/trainer agreement on the GPU |
 | `slurm/rl/` | Setup, one job per stage, `pack.slurm`, which runs a list of commands side by side on one GPU, and `cpu.slurm` for one command on a CPU node |
-| `tests/` | 107 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
+| `tests/` | 114 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
 
 ## Design decisions worth knowing
 
 - **Tempo and time signature are not rewarded.** The compound tokenizer drops those tokens and
   `decode_compound` renders everything at 4/4, 120 BPM, so the policy cannot control them.
   Say so in the write-up.
-- **Action = canonical step.** Inactive axes for a step type are set to sentinels and excluded from the
-  log-prob, so `log pi(step)` is exact and rollouts stay on the training distribution.
+- **Action = one step whose fields fit together.** The step type is drawn first, then the other fields from the values this
+  type can have; `log pi(step)` uses the same restriction, so it is exact. Runs up to Phase 1 drew the fields independently, and
+  7% of their notes had no pitch (decoded as a very high C sharp). `--free-fields` brings that sampler back to repeat them.
   `test_sampler_logp_equals_teacher_forced_logp` checks the sampler and training log-probs agree to 1e-4.
 - **Post-processing is part of the reward**, not the policy (truncate to last bar, drop pitch bends),
   so no steps are masked out of the gradient.

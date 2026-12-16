@@ -23,6 +23,12 @@ def prefix(B, K=8, d=64, seed=1):
     return torch.randn(B, K, d) * 0.5
 
 
+@pytest.fixture(autouse=True)
+def strict_rules():
+    yield
+    P.use_rules("strict")
+
+
 def test_step_decoder_matches_full_forward():
     g = tiny()
     steps = P.canonicalize(torch.stack([torch.randint(0, n, (2, 9)) for n in AXIS_SIZES], -1))
@@ -75,8 +81,10 @@ def test_truncation_only_keeps_the_top_tokens():
         assert (joint[:, 1, 6:] == float("-inf")).all()
 
 
-def test_sampler_logp_equals_teacher_forced_logp():
+@pytest.mark.parametrize("rules", ["strict", "free"])
+def test_sampler_logp_equals_teacher_forced_logp(rules):
     """THE critical GRPO invariant: importance ratio is exactly 1 at the old policy."""
+    P.use_rules(rules)
     g = tiny()
     pre = prefix(6)
     torch.manual_seed(3)
@@ -121,3 +129,67 @@ def test_sequence_logprob_has_gradients():
     lp = P.sequence_logprob(g, prefix(2), ro.steps, ro.mask)
     lp.sum().backward()
     assert g.heads[0].weight.grad is not None and g.heads[0].weight.grad.abs().sum() > 0
+
+
+def test_only_the_free_rules_write_notes_without_a_pitch():
+    g, pre = tiny(), prefix(4096)                                     # many pieces: the tiny model ends them after a few steps
+    torch.manual_seed(6)
+    out = {}
+    for rules in ("strict", "free"):
+        P.use_rules(rules)
+        out[rules] = ro = P.sample(g, pre, max_steps=12)
+        assert not (P.impossible(ro.steps) & ro.mask).any()           # by its own rules nothing is wrong
+    P.use_rules("strict")
+    for rules, ro in out.items():
+        notes = (ro.steps[..., 0] == STEP_NOTE) & ro.mask
+        empty = notes & (ro.steps[..., 1] == SENTINELS[1])
+        assert notes.sum() > 500 and bool(empty.any()) == (rules == "free")
+        assert P.impossible(ro.steps)[empty].all()
+
+
+def test_strict_logprob_by_hand():
+    """log p(type) plus, per axis, log of the value's share among the values allowed for a note."""
+    g = tiny()
+    pre, step = prefix(1), [STEP_NOTE, 40, 10, 5, 3, 2, SENTINELS[6]]
+    lp = P.sequence_logprob(g, pre, torch.tensor([[step]]), torch.ones(1, 1, dtype=torch.bool))
+    x = torch.cat([pre, P.step_embeds(g, P.bos_steps(1, "cpu"))], 1)
+    prob = [l[0, -1].softmax(-1) for l in P.forward_full(g, x)]
+    want = prob[0][STEP_NOTE].log()
+    for a in range(1, 6):
+        want = want + (prob[a][step[a]] / prob[a][: AXIS_SIZES[a] - 1].sum()).log()
+    roles = torch.cat([prob[6][:3], prob[6][-1:]])                    # bass, inner, top, or no role
+    assert torch.allclose(lp[0, 0], want + (roles[3] / roles.sum()).log(), atol=1e-5)
+
+
+def test_everything_in_real_music_is_possible():
+    import pretty_midi
+    from compound import STEP_CC, STEP_PB, STEP_PEDAL_DOWN, STEP_PEDAL_UP, encode_compound
+    from test_rewards import piece
+    pm = piece(3, True, programs=(0, 40), drums=True)
+    pm.instruments[0].control_changes = [pretty_midi.ControlChange(n, v, t) for n in (1, 7, 10, 11, 64, 66, 67)
+                                         for t, v in ((0.5, 127), (2.5, 0), (4.5, 90))]
+    pm.instruments[1].pitch_bends = [pretty_midi.PitchBend(b, t) for b, t in ((-8000, 1.0), (0, 2.0), (8191, 3.0))]
+    steps = torch.tensor(encode_compound(pm))
+    assert {STEP_NOTE, STEP_CC, STEP_PB, STEP_PEDAL_DOWN, STEP_PEDAL_UP} <= set(steps[:, 0].tolist())
+    assert not P.impossible(steps).any()
+    lp = P.sequence_logprob(tiny(block=2048), prefix(1), steps[None], torch.ones(1, len(steps), dtype=torch.bool))
+    assert torch.isfinite(lp).all()
+
+
+def test_training_on_impossible_steps_is_refused():
+    from rl_dpo import pad_steps
+    good = [STEP_NOTE, 40, 10, 5, 3, 2, 0]
+    bad = [STEP_NOTE, SENTINELS[1], 10, 5, 3, 2, 0]
+    pad_steps([[good, good], [good]], "cpu")                          # padding is not mistaken for a bad step
+    with pytest.raises(ValueError, match="without a pitch"):
+        pad_steps([[good, bad], [good]], "cpu")
+    P.use_rules("free")
+    pad_steps([[good, bad], [good]], "cpu")
+
+
+def test_free_fields_option_switches_the_sampler():
+    import argparse
+    import rl_common as C
+    p = C.add_model_args(argparse.ArgumentParser())
+    assert p.parse_args([]).free_fields is False and P._rule == "strict"
+    assert p.parse_args(["--free-fields"]).free_fields is True and P._rule == "free"

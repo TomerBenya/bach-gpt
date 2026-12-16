@@ -3,17 +3,21 @@
 Action factorisation
 --------------------
 One action = one compound step. The 7 heads are conditionally independent
-given the hidden state, and for each step type only some axes carry
-information (see compound.py docstring). We therefore define the action as
-the *canonical* step: the sampled step type plus the sampled values of the
-axes that apply to that type, with every non-applicable axis set to its
-sentinel. Its exact log-probability is
+given the hidden state, and the step type decides which values the other
+axes can have (see compound.py docstring): axes that do not apply hold their
+sentinel, and axes that apply hold a real value. So the type is drawn first
+and the other axes from their heads restricted to what this type allows:
 
-    log pi(step) = log p(type) + sum_{a active for type} log p_a(value_a)
+    log pi(step) = log p(type) + sum_a log p_a(value_a | value allowed for type)
 
-(the inactive heads marginalise to 1). The sampler feeds the canonical step
-back as the next input, so rollouts stay on the training distribution
-(training data always has sentinels in inactive axes).
+Without the restriction a note can come out without a pitch: the pitch head
+is trained on all steps, so it gives "no pitch" about the probability that
+the next step is not a note. 7% of the notes sampled up to Phase 1 were like
+that and were decoded as a very high C sharp. In 1.16 million real notes it
+never happens. use_rules("free") brings the old behaviour back.
+
+The sampler feeds the step back as the next input, so rollouts stay on the
+training distribution.
 
 Post-processing (truncate to last bar boundary, drop pitch bends, decode) is
 a deterministic function of the full trajectory, so it is part of the reward,
@@ -35,10 +39,11 @@ import torch
 import torch.nn.functional as F
 
 from compound import (
-    AXIS_SIZES, N_AXES, SENTINELS, STEP_BAR_END, STEP_BAR_START, STEP_BOS,
+    AXIS_SIZES, N_AXES, N_CC_AUX, N_PEDAL_TYPES, SENTINELS, STEP_BAR_END, STEP_BAR_START, STEP_BOS,
     STEP_CC, STEP_CHORD_END, STEP_CHORD_START, STEP_EOS, STEP_NOTE, STEP_PAD,
     STEP_PB, STEP_PEDAL_DOWN, STEP_PEDAL_UP, N_STEP_TYPES,
 )
+from tokenizer import N_PB_BINS, ROLES
 
 # axis order: step, pitch, dur, vel, pos, voice, aux
 _ACTIVE_ROWS = {
@@ -58,6 +63,48 @@ _ACTIVE_ROWS = {
 ACTIVE = torch.tensor([_ACTIVE_ROWS[t] for t in range(N_STEP_TYPES)], dtype=torch.bool)
 SENT = torch.tensor(SENTINELS, dtype=torch.long)
 TERMINAL_TYPES = (STEP_EOS, STEP_PAD)
+
+
+def _allowed_values(strict: bool) -> torch.Tensor:
+    """(step type, axis, value) -> can a step of this type have this value? Axes that do not apply: only the sentinel."""
+    ok = torch.zeros(N_STEP_TYPES, N_AXES, max(AXIS_SIZES), dtype=torch.bool)
+    for t, active in _ACTIVE_ROWS.items():
+        for a, n in enumerate(AXIS_SIZES):
+            if a == 0:
+                ok[t, a, :n] = True
+            elif active[a]:
+                ok[t, a, : n - 1 if strict else n] = True
+            else:
+                ok[t, a, n - 1] = True
+    if strict:
+        pos, aux = 4, 6
+        ok[STEP_BAR_START, pos, 1:] = False                        # a bar starts at position 0
+        for t, n in ((STEP_NOTE, len(ROLES)), (STEP_PEDAL_DOWN, N_PEDAL_TYPES), (STEP_PEDAL_UP, N_PEDAL_TYPES),
+                     (STEP_CC, N_CC_AUX), (STEP_PB, N_PB_BINS)):   # the aux axis means something else for every type
+            ok[t, aux, n:] = False
+        ok[STEP_NOTE, aux, SENTINELS[aux]] = True                  # 12% of the real notes have no voice role
+    return ok
+
+
+_RULES = {"strict": _allowed_values(True), "free": _allowed_values(False)}
+_rule = "strict"
+
+
+def use_rules(name: str):
+    """"strict" (default), or "free": the sampler of all runs up to Phase 1, for repeating them."""
+    global _rule
+    assert name in _RULES, name
+    _rule = name
+
+
+def allowed_values(device) -> torch.Tensor:
+    return _RULES[_rule].to(device)
+
+
+def impossible(steps: torch.Tensor) -> torch.Tensor:
+    """(..., N_AXES) -> (...,) bool: steps that the current rules cannot produce, like a note without a pitch."""
+    ok = allowed_values(steps.device)[steps[..., 0]]               # (..., N_AXES, values)
+    return ~ok.gather(-1, steps.unsqueeze(-1)).squeeze(-1).all(-1)
 
 
 def active_mask(step_types: torch.Tensor) -> torch.Tensor:
@@ -186,22 +233,25 @@ def sample(gpt, prefix: torch.Tensor, max_steps: int, temperature: float = 1.0,
     device = prefix.device
     max_steps = min(max_steps, gpt.config.block_size - K - 1)
     dec = StepDecoder(gpt, B, K + 1 + max_steps)
-    active, sent = ACTIVE.to(device), SENT.to(device)
-    pad_step = sent.clone()
+    allowed = allowed_values(device)
+    pad_step = SENT.to(device).clone()
     pad_step[0] = STEP_PAD
     done = torch.zeros(B, dtype=torch.bool, device=device)
     all_steps, all_mask, all_logp = [], [], []
     x = torch.cat([prefix, step_embeds(gpt, bos_steps(B, device))], dim=1)
     for t in range(max_steps):
-        logprobs = F.log_softmax(_process_logits(dec.forward(x), temperature, top_k, top_p), dim=-1)   # (B, N_AXES, V)
-        step = draw(logprobs)
-        lps = logprobs.gather(-1, step.unsqueeze(-1)).squeeze(-1)
-        act = active[step[:, 0]]
+        logits = dec.forward(x)                                                                     # (B, N_AXES, V)
+        kind_lp = F.log_softmax(_process_logits(logits[:, :1], temperature, top_k, top_p), dim=-1)
+        kind = draw(kind_lp)                                                                        # (B, 1): the step type
+        rest = logits[:, 1:].masked_fill(~allowed[kind[:, 0], 1:], float("-inf"))
+        rest_lp = F.log_softmax(_process_logits(rest, temperature, top_k, top_p), dim=-1)
+        values = draw(rest_lp)
+        lp = kind_lp.gather(-1, kind.unsqueeze(-1)).squeeze(-1).sum(-1) + rest_lp.gather(-1, values.unsqueeze(-1)).squeeze(-1).sum(-1)
         alive = ~done
-        step = torch.where(alive.unsqueeze(-1), torch.where(act, step, sent), pad_step)
+        step = torch.where(alive.unsqueeze(-1), torch.cat([kind, values], 1), pad_step)
         all_steps.append(step)
         all_mask.append(alive)
-        all_logp.append((lps * act).sum(-1) * alive)
+        all_logp.append(lp * alive)
         done = done | (step[:, 0] == STEP_EOS) | (step[:, 0] == STEP_PAD)
         if t % 16 == 15 and bool(done.all()):                # asking the GPU every step would slow it down
             break
@@ -223,10 +273,13 @@ def sequence_logprob(gpt, prefix: torch.Tensor, steps: torch.Tensor, mask: torch
     inp = torch.cat([bos_steps(B, steps.device), steps[:, :-1]], dim=1)
     x = torch.cat([prefix, step_embeds(gpt, inp)], dim=1)
     logits = forward_full(gpt, x)
-    act = active_mask(steps[..., 0])
+    act, allowed = active_mask(steps[..., 0]), allowed_values(steps.device)
     total = torch.zeros(B, T, device=steps.device)
     for a in range(N_AXES):
-        lp = F.log_softmax(logits[a][:, K:K + T, :].float(), dim=-1)
+        l = logits[a][:, K:K + T, :].float()
+        if a > 0:
+            l = l.masked_fill(~allowed[steps[..., 0], a, : l.size(-1)], float("-inf"))
+        lp = F.log_softmax(l, dim=-1)
         total = total + lp.gather(-1, steps[..., a:a + 1]).squeeze(-1) * act[..., a]
     return total * mask
 

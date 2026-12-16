@@ -49,6 +49,9 @@ def pad_steps(seqs, device):
     pad[0] = STEP_PAD
     steps = torch.tensor([s + [pad] * (T - len(s)) for s in seqs], dtype=torch.long, device=device)
     mask = torch.tensor([[1] * len(s) + [0] * (T - len(s)) for s in seqs], dtype=torch.bool, device=device)
+    if bool((P.impossible(steps) & mask).any()):
+        raise ValueError("these samples contain steps the policy can no longer produce, like notes without a pitch: "
+                         "sample them again, or use --free-fields to repeat a Phase 1 run")
     return steps, mask
 
 

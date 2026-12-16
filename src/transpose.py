@@ -32,7 +32,9 @@ def transpose(steps: Sequence[Sequence[int]], shift: int) -> Optional[List[List[
     out = []
     for s in steps:
         s = list(map(int, s))
-        if s[0] == STEP_NOTE and s[5] != DRUM_VOICE and s[1] != SENTINELS[1]:
+        if s[0] == STEP_NOTE and s[5] != DRUM_VOICE:
+            if s[1] == SENTINELS[1]:
+                raise ValueError("a note without a pitch: these samples are from before the sampler was fixed (see rl_policy.py)")
             s[1] += shift
             if not 0 <= s[1] < N_PITCH:
                 return None

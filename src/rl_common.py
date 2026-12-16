@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -285,7 +286,18 @@ def pick_device() -> torch.device:
     return torch.device("cpu")
 
 
+class _FreeFields(argparse.Action):
+    """Switches the sampler when the option is read, so every script has it without extra code."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        import rl_policy
+        rl_policy.use_rules("free")
+        setattr(namespace, self.dest, True)
+
+
 def add_model_args(p):
+    p.add_argument("--free-fields", nargs=0, action=_FreeFields, default=False,
+                   help="sampler of all runs up to Phase 1, which can write notes without a pitch (see rl_policy.py)")
     p.add_argument("--gpt-ckpt", default="hf_ckpt/checkpoints/compound_best.pt")
     p.add_argument("--clap-ckpt", default="hf_ckpt/checkpoints/clap_compound_best.pt")
     p.add_argument("--prefix-ckpt", default="hf_ckpt/checkpoints/prefix_projector_best.pt")
