@@ -195,6 +195,12 @@ def frechet(a: np.ndarray, b: np.ndarray) -> float:
     return float(((ma - mb) ** 2).sum() + np.trace(sa) + np.trace(sb) - 2 * np.trace(np.real(root)))
 
 
+def load(run: Path) -> dict:
+    """All arrays in memory. An open npz file would read a whole array from disk again at every access."""
+    with np.load(run / "audio_emb.npz") as z:
+        return {k: z[k] for k in z.files}
+
+
 def clap_per_file(z, keep=None) -> tuple:
     """Per file: mean cosine with its own caption, and whether that caption ranks first among the captions of all
     kept files. The ranking needs the same captions for every system, so dropped ones must not take part."""
@@ -216,11 +222,11 @@ def pick(z, name, keep) -> np.ndarray:
 
 
 def score(runs, reference: Path, drop: set, samples: int):
-    ref = np.load(reference / "audio_emb.npz")
+    ref = load(reference)
     everything = np.ones(len(ref["prompt"]), bool)
     rv, rc = pick(ref, "vgg", everything), pick(ref, "clap", everything)
     for run in runs:
-        z = np.load(run / "audio_emb.npz")
+        z = load(run)
         keep = ~np.isin(z["location"], list(drop))
         cos, top = clap_per_file(z, keep)
         fads, cfads = [], []

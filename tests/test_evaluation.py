@@ -91,6 +91,30 @@ def test_clap_score_averages_windows_and_counts_silence_as_zero():
     assert A.pick(dict(z, vgg=None), "clap", [True, False, False]).shape == (2, 512)
 
 
+def test_audio_score_from_files(tmp_path, monkeypatch):
+    import json
+    rng = np.random.default_rng(0)
+    n, reads = 40, []
+
+    def save(run, shift):
+        run.mkdir()
+        k = np.full(2 * n, 3)
+        text = rng.normal(size=(n, 512)).astype(np.float32)
+        clap = np.repeat(np.tile(text, (2, 1)), 3, 0) + rng.normal(size=(6 * n, 512)).astype(np.float32)
+        np.savez(run / "audio_emb.npz", prompt=np.tile(np.arange(n), 2), sample=np.repeat([0, 1], n),
+                 location=[f"l{i}" for i in range(n)] * 2, caption=np.tile(np.arange(n), 2), text=text, clap=clap, clap_n=k,
+                 vgg=rng.normal(shift, 1, (6 * n, 128)).astype(np.float32), vgg_n=k, seconds=np.full(2 * n, 30.0))
+
+    save(tmp_path / "ref", 0.0); save(tmp_path / "near", 0.1); save(tmp_path / "far", 1.0)
+    real = np.lib.npyio.NpzFile.__getitem__
+    monkeypatch.setattr(np.lib.npyio.NpzFile, "__getitem__", lambda self, k: reads.append(k) or real(self, k))
+    A.score([tmp_path / "near", tmp_path / "far"], tmp_path / "ref", {"l0"}, 4)
+    assert len(reads) == 3 * 11                                      # every array is read once per file, not once per piece
+    near, far = (json.loads((tmp_path / r / "audio.json").read_text()) for r in ("near", "far"))
+    assert near["files"] == 2 * (n - 1) and near["captions"] == n - 1 and near["clap_R@1"] == 1.0
+    assert near["fad_vggish"] < far["fad_vggish"]
+
+
 def test_caption_ranking_ignores_the_captions_of_dropped_files():
     text = np.eye(3, 512, dtype=np.float32)
     z = {"clap_n": np.array([1, 1]), "caption": np.array([0, 1]), "text": text,
