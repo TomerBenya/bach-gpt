@@ -168,7 +168,7 @@ class RewardPool:
             self.pool.shutdown()
 
 
-REWARD_MODES = ("full", "no_gate", "key_only", "inst_only")
+REWARD_MODES = ("full", "no_gate", "key_only", "inst_only", "exact_key")
 
 
 def combine(scores: Dict[str, float], mode: str = "full") -> float:
@@ -178,8 +178,11 @@ def combine(scores: Dict[str, float], mode: str = "full") -> float:
     no_gate   : 0.5 key + 0.5 instruments                 (reward-hacking ablation)
     key_only  : validity * key
     inst_only : validity * instruments
+    exact_key : full without the half credit for the relative key and for the right tonic in the wrong mode
     """
     k, i, v = scores["key"], scores["instruments"], scores["valid"]
+    if mode == "exact_key":
+        return v * (R.W_KEY * scores["key_exact"] + R.W_INST * i)
     if mode == "full":
         return v * (R.W_KEY * k + R.W_INST * i)
     if mode == "no_gate":
@@ -216,17 +219,57 @@ def best_of_n(rewards_per_prompt: List[List[float]], ns=(1, 2, 4, 8, 16)) -> Dic
     return out
 
 
-def make_quick_eval(a, comp, policy, device, log, n_prompts: int = 64, n: int = 4):
-    """In-training evaluation of the offline methods: the first 64 dev captions x 4 samples."""
+class CaptionSampler:
+    """Training captions for one iteration. hard = 0: all captions are equally likely. hard > 0: captions in keys that the
+    policy misses more often come more often, with the weight (share of misses) ** hard, and at least 5% of the top weight."""
+
+    def __init__(self, prompts: Sequence[Prompt], hard: float = 0.0, memory: float = 0.98):
+        self.prompts, self.hard, self.memory = prompts, hard, memory
+        by = {}
+        for p in prompts:
+            by.setdefault((p.target.tonic, p.target.minor), []).append(p)
+        self.keys = sorted(by)
+        self.captions = [by[k] for k in self.keys]
+        self.right = [0.0] * len(self.keys)            # running share of pieces in the right key, one number per key
+
+    def weights(self) -> List[float]:
+        miss = [1 - r for r in self.right]
+        return [max(m / max(max(miss), 1e-9), 0.05) ** self.hard for m in miss]
+
+    def draw(self, n: int) -> List[Prompt]:
+        if not self.hard:
+            return random.sample(self.prompts, n)
+        w = [len(c) * x for c, x in zip(self.captions, self.weights())]
+        return [random.choice(c) for c in random.choices(self.captions, w, k=n)]
+
+    def update(self, prompts: Sequence[Prompt], key_exact: Sequence[float]):
+        """key_exact: for each caption, the share of its pieces in the right key."""
+        for p, x in zip(prompts, key_exact):
+            i = self.keys.index((p.target.tonic, p.target.minor))
+            self.right[i] += (1 - self.memory) * (x - self.right[i])
+
+
+def key_by_mode(scores: Sequence[Dict], targets: Sequence[R.Target], prefix: str = "") -> Dict[str, float]:
+    """Share of pieces in the right key, for captions in major and in minor keys."""
+    out = {}
+    for name, minor in (("major", False), ("minor", True)):
+        x = [s["key_exact"] for s, t in zip(scores, targets) if t.minor == minor]
+        out[f"{prefix}key_{name}"] = sum(x) / max(len(x), 1)
+    return out
+
+
+def make_quick_eval(a, comp, policy, device, log, n: int = 4):
+    """In-training evaluation of the offline methods: the first --eval-captions dev captions x 4 samples."""
     import rl_policy as P
-    prompts = load_prompts(a.prompts, "dev")[:n_prompts]
+    prompts = load_prompts(a.prompts, "dev")[:a.eval_captions]
     pool = RewardPool(a.reward_workers)
     caps = [pr.caption for pr in prompts for _ in range(n)]
     tg = [pr.target for pr in prompts for _ in range(n)]
 
     def quick_eval(step):
         ro = P.sample(policy, comp.prefix(caps, device), a.max_steps)
-        log.log(step=step, **summarize(pool(ro.step_lists(), tg), "eval_"),
+        scores = pool(ro.step_lists(), tg)
+        log.log(step=step, **summarize(scores, "eval_"), **key_by_mode(scores, tg, "eval_"),
                 eval_length=float(ro.lengths.float().mean()))
 
     quick_eval.close = pool.close
@@ -306,4 +349,5 @@ def add_model_args(p):
     p.add_argument("--max-steps", type=int, default=384)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--reward-workers", type=int, default=0)
+    p.add_argument("--eval-captions", type=int, default=64, help="dev captions (x 4 samples) in the evaluation during training")
     return p

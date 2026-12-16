@@ -4,6 +4,7 @@ import math
 import sys
 from pathlib import Path
 
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -151,3 +152,47 @@ def test_saved_samples_outside_the_train_split_are_dropped(monkeypatch):
     data = {"prompts": [("a", None, "la"), ("b", None, "lb")], "records": _records([[0.1, 0.9], [0.2, 0.8]])}
     kept = C.keep_train_prompts(data, "x")
     assert {r["prompt"] for r in kept["records"]} == {0} and len(data["records"]) == 4
+
+
+def test_caption_sampler_turns_to_the_keys_that_are_missed():
+    import random
+    import rewards as R
+    T = lambda tonic, minor: R.Target(tonic, minor, frozenset({0}))
+    prompts = [C.Prompt(f"c{i}", T(0, False)) for i in range(800)] + [C.Prompt(f"m{i}", T(8, True)) for i in range(100)] \
+        + [C.Prompt(f"g{i}", T(7, False)) for i in range(100)]
+    random.seed(0)
+    plain = C.CaptionSampler(prompts)
+    hard = C.CaptionSampler(prompts, hard=1.0)
+    for s in (plain, hard):
+        for _ in range(300):                             # C major always right, Ab minor never, G major half of the time
+            s.update([prompts[0], prompts[800], prompts[900]], [1.0, 0.0, 0.5])
+    share = lambda s, minor, tonic: sum((q.target.tonic, q.target.minor) == (tonic, minor) for _ in range(200) for q in s.draw(50)) / 10000
+    assert abs(share(plain, True, 8) - 0.1) < 0.02 and len({id(q) for q in plain.draw(1000)}) == 1000
+    want = [800 * 0.05, 100 * 1.0, 100 * 0.5]            # captions x weight: a key is never dropped completely
+    for (tonic, minor), w in zip(((0, False), (8, True), (7, False)), want):
+        assert abs(share(hard, minor, tonic) - w / sum(want)) < 0.03
+
+
+def test_exact_key_reward_gives_no_half_credit():
+    s = {"key": 0.5, "key_exact": 0.0, "instruments": 0.8, "valid": 1.0}
+    assert C.combine(s) == pytest.approx(0.65) and C.combine(s, "exact_key") == pytest.approx(0.4)
+    s = {"key": 1.0, "key_exact": 1.0, "instruments": 0.8, "valid": 1.0}
+    assert C.combine(s) == C.combine(s, "exact_key") == pytest.approx(0.9)
+    assert C.combine(dict(s, valid=0.0), "exact_key") == 0
+
+
+def test_small_backward_passes_give_the_same_update():
+    out = []
+    for micro in (0, 3):
+        g = tiny()
+        for q in g.parameters():
+            q.requires_grad_(True)
+        ref = copy.deepcopy(g)
+        torch.manual_seed(1)
+        pre = prefix(16)
+        ro = P.sample(g, pre, 24)
+        opt = torch.optim.SGD(g.parameters(), lr=1.0)
+        G.grpo_update(g, ref, opt, pre, ro, torch.linspace(-1, 1, 16), G.GRPOConfig(minibatches=2), micro=micro)
+        out.append(torch.cat([q.detach().flatten() for q in g.parameters()]))
+    assert not torch.equal(out[0], torch.cat([q.detach().flatten() for q in tiny().parameters()]))
+    assert torch.allclose(out[0], out[1], atol=1e-6)

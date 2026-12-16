@@ -191,3 +191,40 @@ def test_independent_eval_runs_and_drops_captions(monkeypatch, tmp_path):
     assert o["n"] == 4 and o["n_captions"] == 2
     assert [r["key_kk"] for r in o["rows"]] == [1.0, 0.0, 0.0, 0.0]          # C major asked for; a broken file; G major twice
     assert [r["own_top1"] for r in o["rows"]] == [0.0, 0.0, 1.0, 1.0]
+
+
+def test_grpo_continues_where_it_was_cut_off(monkeypatch, tmp_path):
+    """A run stopped after a saved state and started again ends with the same weights as an uninterrupted one."""
+    patch(monkeypatch)
+    monkeypatch.setattr(C, "RewardPool", lambda workers=0: _RandomPool())
+    args = ["--iters", "6", "--prompts-per-iter", "4", "--group", "4", "--max-steps", "24", "--lr", "1e-3", "--lr-end", "0.1", "--hard", "1",
+            "--eval-every", "100", "--save-every", "100", "--state-every", "2", "--train-prefix"]
+    run(monkeypatch, rl_grpo, args + ["--out", str(tmp_path / "whole")])
+
+    class Stop(Exception):
+        pass
+    real, calls = rl_grpo.grpo_update, []
+
+    def stop_in_fifth(*a, **k):
+        calls.append(1)
+        if len(calls) == 5:
+            raise Stop
+        return real(*a, **k)
+    monkeypatch.setattr(rl_grpo, "grpo_update", stop_in_fifth)
+    try:
+        run(monkeypatch, rl_grpo, args + ["--out", str(tmp_path / "cut")])
+        assert False, "should have stopped"
+    except Stop:
+        pass
+    assert (tmp_path / "cut" / "state.pt").exists() and not (tmp_path / "cut" / "policy_final.pt").exists()
+    monkeypatch.setattr(rl_grpo, "grpo_update", real)
+    run(monkeypatch, rl_grpo, args + ["--out", str(tmp_path / "cut")])
+    a, b = (torch.load(tmp_path / d / "policy_final.pt", weights_only=True) for d in ("whole", "cut"))
+    for part in ("policy_state_dict", "prefix_state_dict"):
+        assert all(torch.equal(a[part][k], b[part][k]) for k in a[part])
+    assert not (tmp_path / "cut" / "state.pt").exists()
+    lrs = [json.loads(l)["lr"] for l in (tmp_path / "whole" / "log.jsonl").read_text().splitlines() if "loss" in json.loads(l)]
+    assert lrs[0] == 1e-3 and abs(lrs[-1] - 1e-4) < 1e-9 and lrs == sorted(lrs, reverse=True)
+    before = (tmp_path / "cut" / "log.jsonl").read_text()
+    run(monkeypatch, rl_grpo, args + ["--out", str(tmp_path / "cut")])           # a finished run does nothing
+    assert (tmp_path / "cut" / "log.jsonl").read_text() == before
