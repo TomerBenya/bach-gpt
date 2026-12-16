@@ -55,15 +55,21 @@ def original_test_prompts(usable_test):
     return rows[:N_TEST]
 
 
+def dev_pool(usable_train, original_test):
+    """Candidates for dev in a fixed random order. Shuffled before filtering, so a new base list only
+    swaps out the leaked rows."""
+    texts = {C.caption_key(p.caption) for p in original_test}
+    pool = [p for p in usable_train if C.caption_key(p.caption) not in texts]
+    random.Random(SEED).shuffle(pool)
+    return pool
+
+
 def build(source: str, base_ids: set):
     usable_train, usable_test = C.usable_prompts(source)
     original = original_test_prompts(usable_test)
     test = [p for p in original if file_id(p.location) not in base_ids]
     leaked = [p for p in original if file_id(p.location) in base_ids]
-    texts = {C.caption_key(p.caption) for p in original}
-    pool = [p for p in usable_train if C.caption_key(p.caption) not in texts]
-    random.Random(SEED).shuffle(pool)       # shuffle before filtering: a new base list then only
-    dev = [p for p in pool if file_id(p.location) not in base_ids][:N_DEV]  # swaps out the leaked rows
+    dev = [p for p in dev_pool(usable_train, original) if file_id(p.location) not in base_ids][:N_DEV]
     return test, dev, leaked
 
 
