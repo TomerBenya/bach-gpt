@@ -28,6 +28,13 @@ line() { echo "$1 python3 src/$2 $C --out runs/$1 && python3 src/rl_generate.py 
   for lr in 1e-5 3e-5; do n=tune_bc_lr${lr}_m0.9; line $n "rl_bc.py --data $DATA --lr $lr --min-reward 0.9 --seed 0" "$DEV" dev_; done
 } > tune_offline2.txt
 
+# 1c. DPO and IPO were best at the smallest beta again
+{
+  for b in 0.01 0.003; do n=tune_dpo_lr1e-5_b$b; line $n "rl_dpo.py --data $DATA --loss dpo --beta $b --lr 1e-5 --seed 0" "$DEV" dev_; done
+  for b in 0.001 0.0003; do n=tune_ipo_b$b; line $n "rl_dpo.py --data $DATA --loss ipo --beta $b --lr 1e-5 --seed 0" "$DEV" dev_; done
+  for al in 0.01 0.02; do n=tune_rdpo_b0.03_a$al; line $n "rl_dpo.py --data $DATA --loss rdpo --beta 0.03 --alpha $al --lr 1e-5 --seed 0" "$DEV" dev_; done
+} > tune_offline3.txt
+
 # 2. GRPO family: main setting fixed (lr 1e-5, 16 captions x 8, 500 iterations), one change each, 3 seeds per list
 G="rl_grpo.py --lr 1e-5 --iters 500 --prompts-per-iter 16 --group 8 --eval-every 50 --save-every 500"
 variant() { for s in 0 1 2; do line $1_s$s "$G $2 --seed $s" "$TEST" eval_; done > $1.txt; }
