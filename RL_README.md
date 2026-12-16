@@ -54,18 +54,28 @@ caption's key and instruments, and compares against best-of-N.
 ## Phase 1 runs (from the repo root on the cluster)
 
 ```bash
-sbatch --account=<ACCOUNT> slurm/rl/12_eval_env.slurm                 # once: music21 9.1.0, FluidSynth, caption file
+A=<ACCOUNT>
+sbatch --account=$A slurm/rl/12_eval_env.slurm                        # once: music21 9.1.0, FluidSynth, caption file
 # the splits are frozen in the repo; 09_base_list.slurm, 17_near_copies.slurm and make_splits.py show how they were made
-bash slurm/rl/lists/make_phase1.sh                                    # writes the run lists
-sbatch --account=<ACCOUNT> --job-name=tune slurm/rl/pack.slurm slurm/rl/lists/tune_offline.txt 3    # K runs at a time
-sbatch --account=<ACCOUNT> --job-name=p1_grpo slurm/rl/pack.slurm slurm/rl/lists/p1_grpo.txt 3    # one list per variant
-AUDIO=1 REAL=1 sbatch --account=<ACCOUNT> slurm/rl/13_score.slurm runs/eval_p1_grpo_s0 ...   # CPU only; not with --export,
-                                                                       # that is what triggers 'user env retrieval failed'
-python src/compare.py --drop splits/test_leaked.txt --baseline base base=runs/base_eval_t1 grpo=runs/eval_p1_grpo_s0,...
+bash slurm/rl/lists/make_phase1.sh                                    # writes the run lists (kept in the repo)
+
+pack() { sbatch --account=$A --job-name=$1 slurm/rl/pack.slurm slurm/rl/lists/$1.txt 3; }       # 3 runs share one A100
+for l in tune_offline tune_offline2 tune_offline3 tune_offline4; do pack $l; done               # settings, on dev
+for l in p1_grpo p1_drgrpo p1_drgrpo_kl006 p1_grpo_nogate p1_grpo_kl0 p1_grpo_kl01 p1_bc p1_dpo p1_ipo p1_rdpo; do pack $l; done
+pack t2m_test_trained; pack t2m_test_released                         # Text2midi
+
+# scores from the MIDI files, on a CPU node. Pass settings like this, not with --export: that gets jobs held
+AUDIO=1 REAL=1 sbatch --account=$A slurm/rl/13_score.slurm runs/base_eval_t1                     # REAL=1 once: real pieces
+AUDIO=1 sbatch --account=$A slurm/rl/13_score.slurm runs/eval_p1_grpo_s0 runs/eval_p1_grpo_s1 runs/eval_p1_grpo_s2
+pack indep1; pack indep2                                              # second key detector, our own CLAP (2 GPU minutes)
+
+python src/compare.py --drop splits/test_leaked.txt --baseline base base=runs/base_eval_t1 \
+  grpo=runs/eval_p1_grpo_s0,runs/eval_p1_grpo_s1,runs/eval_p1_grpo_s2
 ```
 
-A finished run leaves `runs/.done/<name>`, so a job that was cut short can be submitted again. Text2midi's weights
-(`amaai-lab/text2midi`) go to `ext/text2midi`, the extracted MidiCaps files to `data/midicaps`.
+One GRPO run costs 0.25 GPU-hours this way, test evaluation included. A finished run leaves `runs/.done/<name>`, so a job that
+was cut short can be submitted again. Text2midi's weights (`amaai-lab/text2midi`) go to `ext/text2midi`, the extracted MidiCaps
+files to `data/midicaps`. Results and what they mean: `RL_LOG.md`.
 
 ## First runs, December 2 and 3 (one job per stage)
 
