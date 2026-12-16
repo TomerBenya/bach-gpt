@@ -1,0 +1,105 @@
+"""Build the frozen dev/test splits in splits/ and report base-model leakage.
+
+  python src/make_splits.py --base-list data/midicaps_10k.jsonl
+
+--base-list names the files the base model, the CLAP model and the prefix projector
+were trained on (checkpoint args: data/midicaps_10k.jsonl). It can be that captions
+jsonl or a plain list of file names, one per line. Files are matched by name, which
+in LMD is the MD5 of the content, so the folder they sat in does not matter.
+
+test.txt : the 512 captions every run before 2026-12-16 was evaluated on, minus the
+           files in --base-list. Leaked files are dropped, never replaced: a redraw
+           would bring in captions that earlier RL runs trained on.
+dev.txt  : 256 rows outside MidiCaps' official test set that the base model never saw
+           and whose caption text does not also appear in the test captions.
+
+The results are committed and frozen: an existing split is only overwritten with
+--force, or when it is marked PROVISIONAL (built with --no-base-list).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+from pathlib import Path
+
+import rl_common as C
+
+N_TEST, N_DEV, SEED = 512, 256, 17
+PATH_KEYS = ("location", "path", "midi_path", "midi", "file")
+
+
+def file_id(path: str) -> str:
+    return Path(path.strip()).stem
+
+
+def base_file_ids(path: str) -> set:
+    """File names (without folder and extension) from a captions jsonl or a plain list."""
+    ids = set()
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("{"):
+                rec = json.loads(line)
+                ids.update(file_id(str(rec[k])) for k in PATH_KEYS if rec.get(k))
+            elif line:
+                ids.add(file_id(line))
+    return ids
+
+
+def original_test_prompts(usable_test):
+    """The held-out 512 exactly as the runs before 2026-12-16 drew them."""
+    rows = list(usable_test)
+    random.Random(SEED).shuffle(rows)
+    return rows[:N_TEST]
+
+
+def build(source: str, base_ids: set):
+    usable_train, usable_test = C.usable_prompts(source)
+    original = original_test_prompts(usable_test)
+    test = [p for p in original if file_id(p.location) not in base_ids]
+    leaked = [p for p in original if file_id(p.location) in base_ids]
+    texts = {C.caption_key(p.caption) for p in original}
+    pool = [p for p in usable_train if C.caption_key(p.caption) not in texts]
+    random.Random(SEED).shuffle(pool)       # shuffle before filtering: a new base list then only
+    dev = [p for p in pool if file_id(p.location) not in base_ids][:N_DEV]  # swaps out the leaked rows
+    return test, dev, leaked
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--prompts", default="data/midicaps_prompts.jsonl")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--base-list", help="files the base model was trained on (captions jsonl or plain list)")
+    g.add_argument("--no-base-list", action="store_true",
+                   help="the list is not available yet: build splits marked PROVISIONAL")
+    p.add_argument("--out", type=Path, default=C.SPLITS_DIR)
+    p.add_argument("--force", action="store_true")
+    a = p.parse_args()
+    marker = a.out / "PROVISIONAL"
+    if (a.out / "test.txt").exists() and not (a.force or marker.exists()):
+        raise SystemExit(f"{a.out} holds final splits; they are frozen (--force to rebuild)")
+    base = set()
+    if a.base_list:
+        base = base_file_ids(a.base_list)
+        known = {file_id(q.location) for part in C.usable_prompts(a.prompts) for q in part}
+        print(f"base-model files: {len(base)}, of which {len(base & known)} are usable MidiCaps rows")
+        if len(base & known) < 0.5 * len(base):
+            raise SystemExit("most names in --base-list are not MidiCaps files: wrong list?")
+    test, dev, leaked = build(a.prompts, base)
+    a.out.mkdir(parents=True, exist_ok=True)
+    for name, rows in (("test", test), ("dev", dev), ("test_leaked", leaked)):
+        (a.out / f"{name}.txt").write_text("".join(q.location + "\n" for q in rows))
+    if a.no_base_list:
+        marker.write_text("Built without the list of files the base model was trained on, so dev and test may\n"
+                          "contain some of them. Rebuild: python src/make_splits.py --base-list <list>\n")
+        (a.out / "test_leaked.txt").unlink()
+    else:
+        marker.unlink(missing_ok=True)
+    print(f"test {len(test)} ({len(leaked)} leaked files dropped), dev {len(dev)}, "
+          f"train {len(C.load_prompts(a.prompts, 'train', a.out))}" + (" [PROVISIONAL]" if a.no_base_list else ""))
+
+
+if __name__ == "__main__":
+    main()

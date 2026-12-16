@@ -23,7 +23,8 @@ import rl_policy as P
 
 def main():
     p = C.add_model_args(argparse.ArgumentParser())
-    p.add_argument("--split", choices=["eval", "train"], default="eval")
+    p.add_argument("--split", choices=["dev", "test", "eval", "train"], default="dev",
+                   help="dev = tuning; test (alias: eval) = final numbers only")
     p.add_argument("--n-prompts", type=int, default=0, help="0 = all prompts in split")
     p.add_argument("--n", type=int, default=16, help="samples per prompt")
     p.add_argument("--policy-ckpt", default=None, help="RL checkpoint; omit to evaluate the base model")
@@ -40,8 +41,7 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     comp = P.load_components(a.gpt_ckpt, a.clap_ckpt, a.prefix_ckpt, dev)
-    excl = C.locations_in_jsonl(a.exclude_jsonl) if a.exclude_jsonl else None
-    prompts = C.load_prompts(a.prompts, a.split, a.n_eval, excl)
+    prompts = C.load_prompts(a.prompts, a.split)
     if a.n_prompts:
         prompts = prompts[: a.n_prompts]
     policy = comp.fresh_policy().eval()

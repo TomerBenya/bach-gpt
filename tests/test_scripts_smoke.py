@@ -51,8 +51,8 @@ PROMPTS = [C.Prompt(f"song {i}", R.Target(i % 12, bool(i % 2), frozenset({0, 16}
 
 def patch(monkeypatch):
     monkeypatch.setattr(P, "load_components", lambda *a, **k: FakeComponents())
-    monkeypatch.setattr(C, "load_prompts", lambda src, split, n_eval, excl=None, seed=17:
-                        PROMPTS[:8] if split == "eval" else PROMPTS[8:])
+    monkeypatch.setattr(C, "load_prompts", lambda src, split: PROMPTS[8:] if split == "train" else PROMPTS[:8])
+    monkeypatch.setattr(C, "pick_device", lambda: torch.device("cpu"))    # the fakes live on CPU
     monkeypatch.setattr(C, "RewardPool", lambda workers=0: _SerialPool())
 
 

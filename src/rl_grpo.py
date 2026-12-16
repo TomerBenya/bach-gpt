@@ -134,9 +134,8 @@ def main():
     out = Path(a.out)
     log = C.JsonlLogger(out / "log.jsonl")
     comp = P.load_components(a.gpt_ckpt, a.clap_ckpt, a.prefix_ckpt, dev)
-    excl = C.locations_in_jsonl(a.exclude_jsonl) if a.exclude_jsonl else None
-    train = C.load_prompts(a.prompts, "train", a.n_eval, excl)
-    eval_prompts = C.load_prompts(a.prompts, "eval", a.n_eval, excl)[:64]
+    train = C.load_prompts(a.prompts, "train")
+    eval_prompts = C.load_prompts(a.prompts, "dev")[:64]
     print(f"[grpo] train prompts={len(train)}")
     policy = comp.fresh_policy().eval()           # eval(): dropout off -> exact ratios
     ref = comp.base_gpt

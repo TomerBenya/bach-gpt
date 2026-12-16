@@ -17,7 +17,8 @@ caption's key and instruments, and compares against best-of-N.
 | `src/rl_report.py` | One results table (mean ± sd over seeds) + training curves |
 | `src/rl_independent_eval.py` | Re-scores saved samples with checks the reward never saw: CLAP caption retrieval and a second key detector |
 | `slurm/rl/` | Setup + one job per stage |
-| `tests/` | 42 tests: verifier, log-prob exactness, GRPO raises a toy reward, end-to-end script runs |
+| `src/make_splits.py` | Builds the frozen dev/test splits and reports base-model leakage |
+| `tests/` | 51 tests: verifier, log-prob exactness, GRPO raises a toy reward, end-to-end script runs |
 
 ## Design decisions worth knowing
 
@@ -30,8 +31,12 @@ caption's key and instruments, and compares against best-of-N.
 - **Post-processing is part of the reward**, not the policy (truncate to last bar, drop pitch bends),
   so no steps are masked out of the gradient.
 - **RL needs no MIDI files**, only MidiCaps captions + attributes (`train.json`, 428 MB).
-- **Eval prompts** = 512 from MidiCaps' official `test_set`, minus any file in `data/midicaps_50k.jsonl`
-  (the captions the prefix projector was trained on), if that file exists.
+- **Frozen splits** (`splits/*.txt`, built once by `src/make_splits.py`): `dev` = 256 captions for every tuning
+  decision and the in-training evaluation; `test` = the 512 held-out captions earlier runs used, minus the files the
+  base model was trained on; `train` = the rest, minus MidiCaps' official test rows and minus any caption whose text
+  also appears in dev or test. `rl_generate.py` defaults to `--split dev`; use `--split test` for final numbers only.
+- **What the base model saw:** the published checkpoints come from the 10k-file run (`results/compound_10k_v2`,
+  captions `data/midicaps_10k.jsonl`), per the args stored in the CLAP and prefix checkpoints.
 
 ## Run order (from the repo root on the cluster)
 

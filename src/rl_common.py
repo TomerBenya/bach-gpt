@@ -68,59 +68,65 @@ def _listify(v):
 
 
 _PROMPT_CACHE: Dict[str, tuple] = {}
+SPLITS_DIR = Path(__file__).resolve().parents[1] / "splits"
+
+
+def usable_prompts(source: str = "amaai-lab/MidiCaps") -> tuple:
+    """(non-test rows, official-test rows) with a parseable key and >=1 named instrument."""
+    if source not in _PROMPT_CACHE:                # parse the file once per process
+        usable_train, usable_test = [], []
+        for row in _iter_midicaps_rows(source):
+            row = dict(row)
+            row["instrument_summary"] = _listify(row.get("instrument_summary"))
+            row["instrument_numbers_sorted"] = _listify(row.get("instrument_numbers_sorted"))
+            t = R.target_from_row(row)
+            if t.tonic is None or not t.families or not row.get("caption"):
+                continue
+            pr = Prompt(str(row["caption"]).strip(), t, str(row.get("location", "")))
+            is_test = str(row.get("test_set", "")).lower() in ("true", "1")
+            (usable_test if is_test else usable_train).append(pr)
+        _PROMPT_CACHE[source] = (tuple(usable_train), tuple(usable_test))
+    return _PROMPT_CACHE[source]
+
+
+def caption_key(caption: str) -> str:
+    """Case- and whitespace-insensitive caption text, for finding duplicates."""
+    return " ".join(caption.lower().split())
 
 
 def load_prompts(source: str = "amaai-lab/MidiCaps", split: str = "train",
-                 n_eval: int = 512, exclude_locations: Optional[set] = None,
-                 seed: int = 17) -> List[Prompt]:
-    """MidiCaps prompts with a verifiable target (parseable key and >=1 named instrument).
+                 splits_dir: Optional[Path] = None) -> List[Prompt]:
+    """MidiCaps prompts with a verifiable target, by frozen split (see make_splits.py).
 
-    split="eval": a fixed sample of n_eval rows from the official test_set,
-    minus any location in exclude_locations (e.g. files the base model saw).
-    split="train": every other usable row.
+    test  : splits/test.txt, held-out captions; final numbers only ("eval" is an alias)
+    dev   : splits/dev.txt, 256 captions for every tuning decision
+    train : all other rows, minus official MidiCaps test rows and minus any row whose
+            caption text also appears in dev or test
     """
-    if source in _PROMPT_CACHE:                    # parse the file once per process
-        usable_train, usable_test = (list(x) for x in _PROMPT_CACHE[source])
-        return _split_prompts(usable_train, usable_test, split, n_eval, exclude_locations, seed)
-    usable_train, usable_test = [], []
-    for row in _iter_midicaps_rows(source):
-        row = dict(row)
-        row["instrument_summary"] = _listify(row.get("instrument_summary"))
-        row["instrument_numbers_sorted"] = _listify(row.get("instrument_numbers_sorted"))
-        t = R.target_from_row(row)
-        if t.tonic is None or not t.families or not row.get("caption"):
-            continue
-        pr = Prompt(str(row["caption"]).strip(), t, str(row.get("location", "")))
-        is_test = str(row.get("test_set", "")).lower() in ("true", "1")
-        (usable_test if is_test else usable_train).append(pr)
-    _PROMPT_CACHE[source] = (tuple(usable_train), tuple(usable_test))
-    return _split_prompts(usable_train, usable_test, split, n_eval, exclude_locations, seed)
-
-
-def _split_prompts(usable_train, usable_test, split, n_eval, exclude_locations, seed):
-    rng = random.Random(seed)
-    if exclude_locations:
-        usable_test = [p for p in usable_test if p.location not in exclude_locations]
-    rng.shuffle(usable_test)
-    eval_set = usable_test[:n_eval]
+    d = Path(splits_dir) if splits_dir else SPLITS_DIR
     if split == "eval":
-        return eval_set
+        split = "test"
+    if split not in ("test", "dev", "train"):
+        raise ValueError(split)
+    held = {}
+    for name in ("test", "dev"):
+        f = d / f"{name}.txt"
+        if not f.exists():
+            raise FileNotFoundError(f"{f} is missing; it is committed to the repo and built by src/make_splits.py")
+        held[name] = f.read_text().split()
+    if (d / "PROVISIONAL").exists() and split != "train":
+        print(f"[splits] WARNING: {split} is PROVISIONAL, base-model training files are not removed yet "
+              f"(see {d / 'PROVISIONAL'})", flush=True)
+    usable_train, usable_test = usable_prompts(source)
     if split == "train":
-        return usable_train + usable_test[n_eval:]
-    raise ValueError(split)
-
-
-def locations_in_jsonl(path: str) -> set:
-    out = set()
-    with open(path) as f:
-        for line in f:
-            if line.strip():
-                rec = json.loads(line)
-                for k in ("location", "path", "midi_path", "file"):
-                    if rec.get(k):
-                        loc = str(rec[k])
-                        out.add(loc[loc.find("lmd_full"):] if "lmd_full" in loc else loc)
-    return out
+        locs = set(held["test"]) | set(held["dev"])
+        texts = {caption_key(p.caption) for p in usable_train + usable_test if p.location in locs}
+        return [p for p in usable_train if p.location not in locs and caption_key(p.caption) not in texts]
+    by_loc = {p.location: p for p in usable_train + usable_test}
+    missing = [l for l in held[split] if l not in by_loc]
+    if missing:
+        raise ValueError(f"{len(missing)} {split} files are not in {source}, e.g. {missing[0]}")
+    return [by_loc[l] for l in held[split]]
 
 
 # --- Rewards -------------------------------------------------------------------
@@ -232,9 +238,6 @@ def add_model_args(p):
     p.add_argument("--prefix-ckpt", default="hf_ckpt/checkpoints/prefix_projector_best.pt")
     p.add_argument("--prompts", default="amaai-lab/MidiCaps",
                    help="HF dataset id or local .jsonl/.json/.parquet/.csv with MidiCaps columns")
-    p.add_argument("--exclude-jsonl", default=None,
-                   help="captions jsonl the base model was trained on; its files are kept out of eval")
-    p.add_argument("--n-eval", type=int, default=512)
     p.add_argument("--max-steps", type=int, default=384)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--reward-workers", type=int, default=0)

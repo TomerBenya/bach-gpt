@@ -26,9 +26,10 @@ print("loaded; block_size =", c.base_gpt.config.block_size,
       "params =", sum(p.numel() for p in c.base_gpt.parameters()))
 print("prefix shape:", tuple(c.prefix(["A calm piano piece in C major."], torch.device("cpu")).shape))
 tr = C.load_prompts("data/midicaps_prompts.jsonl", "train")
-ev = C.load_prompts("data/midicaps_prompts.jsonl", "eval")
-print(f"train prompts {len(tr)}  eval prompts {len(ev)}")
-print("example:", ev[0].caption[:120], ev[0].target)
+dv = C.load_prompts("data/midicaps_prompts.jsonl", "dev")
+te = C.load_prompts("data/midicaps_prompts.jsonl", "test")
+print(f"train prompts {len(tr)}  dev {len(dv)}  test {len(te)}")
+print("example:", dv[0].caption[:120], dv[0].target)
 EOF
 
 python3 -m pytest tests -q

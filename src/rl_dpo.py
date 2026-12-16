@@ -77,8 +77,7 @@ def main():
     policy = comp.fresh_policy().eval()          # eval(): no dropout, exact log-ratios
     ref = comp.base_gpt
     opt = torch.optim.AdamW(policy.parameters(), lr=a.lr, weight_decay=0.0)
-    excl = C.locations_in_jsonl(a.exclude_jsonl) if a.exclude_jsonl else None
-    eval_prompts = C.load_prompts(a.prompts, "eval", a.n_eval, excl)[:64]
+    eval_prompts = C.load_prompts(a.prompts, "dev")[:64]
     pool = C.RewardPool(a.reward_workers)
 
     def quick_eval(step):

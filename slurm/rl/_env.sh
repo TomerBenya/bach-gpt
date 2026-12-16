@@ -14,9 +14,7 @@ mkdir -p logs runs
 if [ -z "${PROMPTS:-}" ]; then
   if [ -f data/midicaps_prompts.jsonl ]; then PROMPTS=data/midicaps_prompts.jsonl; else PROMPTS=data/midicaps_train.json; fi
 fi
-EXCLUDE=""
-[ -f data/midicaps_50k.jsonl ] && EXCLUDE="--exclude-jsonl data/midicaps_50k.jsonl"
-COMMON="--prompts $PROMPTS $EXCLUDE --reward-workers ${SLURM_CPUS_PER_TASK:-8}"
+COMMON="--prompts $PROMPTS --reward-workers ${SLURM_CPUS_PER_TASK:-8}"
 
 echo "Job $SLURM_JOB_ID ${SLURM_ARRAY_TASK_ID:+task $SLURM_ARRAY_TASK_ID} on $SLURMD_NODENAME at $(date)"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
