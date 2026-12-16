@@ -1,0 +1,4 @@
+# GRPO on Text2midi: seconds per iteration and memory, one run on the GPU (lr 0: nothing is learned). pack.slurm, K = 1
+bench_t2m_b128 python3 src/rl_t2m.py --iters 2 --eval-every 0 --lr 0 --micro 4 --prompts $PROMPTS --reward-workers $W --out runs/bench_t2m_b128 && rm runs/bench_t2m_b128/policy_final.pt
+bench_t2m_b128_amp python3 src/rl_t2m.py --iters 2 --eval-every 0 --lr 0 --micro 8 --amp --prompts $PROMPTS --reward-workers $W --out runs/bench_t2m_b128_amp && rm runs/bench_t2m_b128_amp/policy_final.pt
+bench_t2m_b256_amp python3 src/rl_t2m.py --iters 2 --eval-every 0 --lr 0 --micro 8 --amp --prompts-per-iter 32 --prompts $PROMPTS --reward-workers $W --out runs/bench_t2m_b256_amp && rm runs/bench_t2m_b256_amp/policy_final.pt

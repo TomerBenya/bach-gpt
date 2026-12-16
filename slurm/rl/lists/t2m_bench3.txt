@@ -1,0 +1,4 @@
+# The same with three runs sharing the GPU. pack.slurm, K = 3
+bench_t2m_3a python3 src/rl_t2m.py --iters 3 --eval-every 0 --lr 0 --micro 4 --amp --prompts $PROMPTS --reward-workers $W --out runs/bench_t2m_3a && rm runs/bench_t2m_3a/policy_final.pt
+bench_t2m_3b python3 src/rl_t2m.py --iters 3 --eval-every 0 --lr 0 --micro 4 --amp --prompts $PROMPTS --reward-workers $W --out runs/bench_t2m_3b && rm runs/bench_t2m_3b/policy_final.pt
+bench_t2m_3c python3 src/rl_t2m.py --iters 3 --eval-every 0 --lr 0 --micro 4 --amp --prompts $PROMPTS --reward-workers $W --out runs/bench_t2m_3c && rm runs/bench_t2m_3c/policy_final.pt

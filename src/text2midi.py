@@ -2,6 +2,7 @@
 
   python src/text2midi.py --split test --n 4 --windows trained  --out runs/t2m_trained
   python src/text2midi.py --split test --n 1 --windows released --out runs/t2m_released
+  python src/text2midi.py --split test --n 8 --policy-ckpt runs/t2m_grpo_s0/policy_final.pt --out ...    # after rl_t2m.py
 
 Output is the same samples.pt / summary.json as rl_generate.py, with MIDI bytes instead of
 compound steps, so both systems are scored by the same code.
@@ -27,6 +28,7 @@ to every token, so row 0 is used for every sample here.
 from __future__ import annotations
 
 import argparse
+import copy
 import io
 import json
 import math
@@ -38,6 +40,8 @@ from typing import List, Optional
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from rl_policy import Rollout, draw
 
 ROOT = Path(__file__).resolve().parents[1]
 PAD, BOS, EOS = 0, 1, 2
@@ -133,73 +137,100 @@ class Text2MidiDecoder(nn.Module):
 
 
 class CachedDecoder:
-    """Token-by-token decoding with the windows the model was trained with.
+    """Token-by-token decoding with the windows the model was trained with, for `group` pieces per caption.
 
     A window never looks back past its own start, so the cache holds at most one window
     (2047 pieces) plus the pieces of the token that crosses into the next one.
     """
 
-    def __init__(self, model: Text2MidiDecoder, memory, mem_mask=None):
-        self.m, self.H, self.N = model, model.heads, model.n_train
-        B, dh = memory.size(0), model.d // model.heads
-        L = len(model.decoder.layers)
-        self.K = memory.new_zeros(L, B, 1, self.N + 2 * self.H, dh)
-        self.V = torch.zeros_like(self.K)
+    def __init__(self, model: Text2MidiDecoder, memory, mem_mask=None, group: int = 1):
+        self.m, self.H, self.N, self.group = model, model.heads, model.n_train, group
+        self.B = memory.size(0) * group
+        size = (self.B, 1, self.N + 2 * self.H, model.d // model.heads)
+        self.kv = [(memory.new_zeros(size), memory.new_zeros(size)) for _ in model.decoder.layers]
         self.mem = [layer.memory_kv(memory) for layer in model.decoder.layers]
         self.mm = model.mask4(mem_mask)
         self.base = 0                                   # index of the piece in cache slot 0
         self.t = 0
 
     def step(self, tok):
-        """tok: (B,) token at position t. Returns (B, V) logits for position t + 1."""
+        """tok: (B,) token at position t, the pieces of one caption next to each other. Returns (B, V) logits for t + 1."""
         m, H, N = self.m, self.H, self.N
         p0 = H * self.t                                 # this token's pieces are p0 .. p0 + H - 1
         start = p0 // N * N                             # start of the window its first piece is in
         if start > self.base:                           # a new window began: drop the old one
             src, cnt = start - self.base, p0 - start
-            if cnt:
-                self.K[..., :cnt, :] = self.K[..., src:src + cnt, :].clone()
-                self.V[..., :cnt, :] = self.V[..., src:src + cnt, :].clone()
+            for cache in (c for kv in self.kv for c in kv if cnt):
+                cache[:, :, :cnt] = cache[:, :, src:src + cnt].clone()
             self.base = start
         lo, hi = p0 - self.base, p0 - self.base + H
         p = torch.arange(p0, p0 + H, device=tok.device)[:, None]
         c = torch.arange(self.base, p0 + H, device=tok.device)[None]
         mask = (c <= p) & (c >= p // N * N)
-        x = m.embed(tok)[:, None]
-        B = x.size(0)
-        for i, layer in enumerate(m.decoder.layers):
-            q, k, v = (y.view(B, 1, H, -1) for y in layer.self_attn.to_qkv(x).chunk(3, dim=-1))
-            self.K[i, :, :, lo:hi], self.V[i, :, :, lo:hi] = k, v
-            sa = F.scaled_dot_product_attention(q, self.K[i, :, :, :hi], self.V[i, :, :, :hi], attn_mask=mask)
-            x = layer.after_self_attention(x, sa.reshape(B, 1, -1), self.mem[i], self.mm)
+        x = m.embed(tok).view(-1, self.group, m.d)      # (captions, group, d): cross-attention reads each caption once
+        for layer, (K, V), mem in zip(m.decoder.layers, self.kv, self.mem):
+            q, k, v = (y.reshape(self.B, 1, H, -1) for y in layer.self_attn.to_qkv(x).chunk(3, dim=-1))
+            K[:, :, lo:hi], V[:, :, lo:hi] = k, v
+            sa = F.scaled_dot_product_attention(q, K[:, :, :hi], V[:, :, :hi], attn_mask=mask)
+            x = layer.after_self_attention(x, sa.reshape(x.shape), mem, self.mm)
         self.t += 1
-        return m.projection(m.decoder.norm(x))[:, 0]
+        return m.projection(m.decoder.norm(x)).view(self.B, -1)
 
 
 def _draw(logits, temperature):
-    return torch.multinomial(F.softmax(logits.float() / temperature, dim=-1), 1).squeeze(-1)
+    """One token per row and its log-probability under the distribution it was drawn from."""
+    lp = F.log_softmax(logits.float() / temperature, dim=-1)
+    tok = draw(lp)
+    return tok, lp.gather(-1, tok[:, None]).squeeze(-1)
 
 
 @torch.no_grad()
-def sample(model: Text2MidiDecoder, memory, mem_mask, max_len=2000, temperature=1.0, windows="trained"):
-    """(B, max_len) tokens, BOS excluded. Never stops early, like the authors' generate()."""
-    tok = torch.full((memory.size(0),), BOS, dtype=torch.long, device=memory.device)
-    out = []
+def rollout(model: Text2MidiDecoder, memory, mem_mask, max_len=2000, temperature=1.0, group=1) -> Rollout:
+    """`group` pieces per caption with the windows of training, and the log-probability of every token.
+
+    A piece ends at EOS and is PAD from there on. The authors' generate() goes on sampling after EOS, but the model
+    then writes nothing but PAD (363 of 363 pieces), so this changes nothing.
+    """
+    B = memory.size(0) * group
+    dec = CachedDecoder(model, memory, mem_mask, group)
+    tok = torch.full((B,), BOS, dtype=torch.long, device=memory.device)
+    done = torch.zeros(B, dtype=torch.bool, device=memory.device)
+    toks, logps, real = [], [], []
+    for t in range(max_len):
+        tok, lp = _draw(dec.step(tok), temperature)
+        tok = tok.masked_fill(done, PAD)
+        toks.append(tok)
+        logps.append(lp.masked_fill(done, 0.0))
+        real.append(~done)
+        done = done | (tok == EOS)
+        if t % 64 == 63 and bool(done.all()):           # asking the GPU every step would slow it down
+            break
+    return Rollout(torch.stack(toks, 1), torch.stack(real, 1), torch.stack(logps, 1))
+
+
+def token_logprob(model: Text2MidiDecoder, memory, mem_mask, tokens, mask, temperature=1.0):
+    """Log-probability of every token of finished pieces, (B, T), 0 where mask is False. Differentiable.
+    memory and mem_mask hold one row per piece."""
+    inp = torch.cat([torch.full_like(tokens[:, :1], BOS), tokens[:, :-1]], dim=1)
+    lp = F.log_softmax(model(inp, memory, mem_mask).float() / temperature, dim=-1)
+    return lp.gather(-1, tokens[..., None]).squeeze(-1) * mask
+
+
+@torch.no_grad()
+def sample(model: Text2MidiDecoder, memory, mem_mask, max_len=2000, temperature=1.0, windows="trained", group=1):
+    """(captions * group, max_len) tokens, BOS excluded. "released" follows the authors' generate() and never stops early."""
     if windows == "trained":
-        dec = CachedDecoder(model, memory, mem_mask)
-        for _ in range(max_len):
-            tok = _draw(dec.step(tok), temperature)
-            out.append(tok)
-        return torch.stack(out, 1)
-    seq = tok[:, None]
-    mm = model.mask4(mem_mask)
+        return rollout(model, memory, mem_mask, max_len, temperature, group).steps
+    memory = memory.repeat_interleave(group, 0)
+    mm = model.mask4(None if mem_mask is None else mem_mask.repeat_interleave(group, 0))
+    seq = torch.full((memory.size(0), 1), BOS, dtype=torch.long, device=memory.device)
     mem = [layer.memory_kv(memory) for layer in model.decoder.layers]
     for _ in range(max_len):
         x = model.embed(seq)
         for layer, kv in zip(model.decoder.layers, mem):
             q, k, v = layer.self_attn.to_qkv(x).chunk(3, dim=-1)
             x = layer.after_self_attention(x, windowed_attention(q, k, v, model.heads, seq.size(1)), kv, mm)
-        tok = _draw(model.projection(model.decoder.norm(x[:, -1])), temperature)
+        tok, _ = _draw(model.projection(model.decoder.norm(x[:, -1])), temperature)
         seq = torch.cat([seq, tok[:, None]], 1)
     return seq[:, 1:]
 
@@ -258,6 +289,29 @@ def score_midi(args):
     return R.reward(pm, target).as_dict()
 
 
+_REMI = None
+
+
+def score_tokens(args):
+    """(tokens, target) -> (MIDI bytes, scores). For worker processes: each one builds the tokenizer once."""
+    global _REMI
+    if _REMI is None:
+        _REMI = remi_tokenizer()
+    midi = tokens_to_midi(_REMI, args[0])
+    return midi, score_midi((midi, args[1]))
+
+
+@torch.no_grad()
+def kl_to_base(policy, base, memory, mem_mask, tokens, group, micro=16) -> List[float]:
+    """log policy - log base of each piece: at temperature 1 an unbiased estimate of KL(policy || base) in nats."""
+    ended = (tokens == EOS).cumsum(1) - (tokens == EOS).int() > 0          # True after the first EOS
+    out = []
+    for i in torch.arange(len(tokens), device=tokens.device).split(micro):
+        args = (memory[i // group], mem_mask[i // group], tokens[i], ~ended[i])
+        out += (token_logprob(policy, *args).sum(1) - token_logprob(base, *args).sum(1)).tolist()
+    return out
+
+
 def main():
     import rl_common as C
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -268,6 +322,7 @@ def main():
     p.add_argument("--windows", choices=["trained", "released"], default="trained")
     p.add_argument("--temperature", type=float, default=1.0, help="the model card uses 1.0, the authors' test code 0.9")
     p.add_argument("--max-len", type=int, default=2000, help="tokens; 2000 in the paper and the model card")
+    p.add_argument("--policy-ckpt", help="decoder trained by rl_t2m.py; omit for the public model")
     p.add_argument("--batch", type=int, default=128)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--workers", type=int, default=8)
@@ -281,32 +336,38 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     dec, enc, tok = load(device=dev)
-    remi = remi_tokenizer()
-    assert len(remi) == dec.input_emb.num_embeddings, (len(remi), dec.input_emb.num_embeddings)
+    n_tokens = len(remi_tokenizer())
+    assert n_tokens == dec.input_emb.num_embeddings, (n_tokens, dec.input_emb.num_embeddings)
+    base = None
+    if a.policy_ckpt:
+        base = copy.deepcopy(dec)
+        dec.load_state_dict(torch.load(a.policy_ckpt, map_location=dev, weights_only=True)["policy_state_dict"])
     prompts = C.load_prompts(a.prompts, a.split)
     if a.n_prompts:
         prompts = prompts[: a.n_prompts]
-    jobs = [(i, j) for i in range(len(prompts)) for j in range(a.n)]
+    per = max(1, a.batch // a.n)                        # captions per batch, a.n pieces each
     records, t0 = [], time.time()
     with ProcessPoolExecutor(a.workers) as pool:
-        for s in range(0, len(jobs), a.batch):
-            chunk = jobs[s:s + a.batch]
-            mem, mm = encode_captions(enc, tok, [prompts[i].caption for i, _ in chunk], dev)
-            toks = sample(dec, mem, mm, a.max_len, a.temperature, a.windows).tolist()
-            midis = [tokens_to_midi(remi, x) for x in toks]
-            scores = list(pool.map(score_midi, [(m, prompts[i].target) for m, (i, _) in zip(midis, chunk)], chunksize=4))
-            for (i, j), x, m, sc in zip(chunk, toks, midis, scores):
+        for s in range(0, len(prompts), per):
+            chunk = [(i, j) for i in range(s, min(s + per, len(prompts))) for j in range(a.n)]
+            mem, mm = encode_captions(enc, tok, [q.caption for q in prompts[s:s + per]], dev)
+            toks = sample(dec, mem, mm, a.max_len, a.temperature, a.windows, group=a.n)
+            scored = list(pool.map(score_tokens, [(x, prompts[i].target) for x, (i, _) in zip(toks.tolist(), chunk)], chunksize=4))
+            kl = kl_to_base(dec, base, mem, mm, toks, a.n) if base is not None and a.temperature == 1.0 else None
+            for r, ((i, j), x, (midi, sc)) in enumerate(zip(chunk, toks.tolist(), scored)):
                 sc["length"] = x.index(EOS) if EOS in x else len(x)
-                records.append({"prompt": i, "sample": j, "tokens": x, "midi": m, "scores": sc})
+                if kl is not None:
+                    sc["kl_to_base"] = kl[r]
+                records.append({"prompt": i, "sample": j, "tokens": x, "midi": midi, "scores": sc})
             el = time.time() - t0
-            print(f"[t2m] {len(records)}/{len(jobs)} reward={sum(x['reward'] for x in scores) / len(scores):.3f} "
+            print(f"[t2m] {len(records)}/{len(prompts) * a.n} reward={sum(x['reward'] for _, x in scored) / len(scored):.3f} "
                   f"{el:.0f}s, {el / len(records):.2f}s per piece", flush=True)
     torch.save({"args": vars(a), "prompts": [(q.caption, q.target, q.location) for q in prompts],
                 "records": records}, out / "samples.pt")
     by_prompt: List[List[float]] = [[] for _ in prompts]
     for r in records:
         by_prompt[r["prompt"]].append(r["scores"]["reward"])
-    summary = {"model": "text2midi", "windows": a.windows, "split": a.split, "n_prompts": len(prompts),
+    summary = {"model": a.policy_ckpt or "text2midi", "windows": a.windows, "split": a.split, "n_prompts": len(prompts),
                "n_per_prompt": a.n, "temperature": a.temperature, "max_len": a.max_len, "seconds": time.time() - t0}
     summary.update(C.summarize([r["scores"] for r in records]))
     summary.update(C.best_of_n(by_prompt))

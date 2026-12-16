@@ -55,9 +55,54 @@ def group_advantages(rewards: torch.Tensor, G: int, norm: str = "std", eps: floa
     return adv.reshape(-1), keep.reshape(-1)
 
 
+def clipped_update(policy_lp, ref_lp, old_lp, mask, adv: torch.Tensor, opt, params, cfg: GRPOConfig, micro: int = 0) -> dict:
+    """The GRPO update for any policy: clipped surrogate and KL to the reference. Shared with rl_t2m.py.
+
+    policy_lp : idx -> (len(idx), T) log-probs of the sampled actions, WITH grad.
+    ref_lp, old_lp, mask : (B, T) log-probs under the frozen reference and at sampling time; which actions are real.
+    adv       : (B,) per-sequence advantages.
+    micro     : sequences per backward pass, 0 = the whole minibatch. Saves memory; the gradient stays the same.
+    """
+    stats = {"loss": 0.0, "kl": 0.0, "clip_frac": 0.0, "ratio_max": 0.0}
+    n_updates = 0
+    for _ in range(cfg.epochs):
+        perm = torch.randperm(mask.size(0), device=mask.device)
+        for idx in perm.chunk(cfg.minibatches):
+            n_steps = mask[idx].sum().clamp(min=1)
+            opt.zero_grad()
+            for part in idx.split(micro or len(idx)):
+                m = mask[part].float()
+                new_lp = policy_lp(part)
+                ratio = torch.exp(new_lp - old_lp[part])
+                A = adv[part].unsqueeze(1)
+                surr = torch.minimum(ratio * A, ratio.clamp(1 - cfg.clip_low, 1 + cfg.clip_high) * A)
+                d = ref_lp[part] - new_lp
+                kl = torch.exp(d) - d - 1                     # k3 estimator, >= 0
+                per_step = -(surr - cfg.kl_beta * kl) * m
+                if cfg.agg == "token":
+                    loss = per_step.sum() / n_steps
+                else:
+                    loss = (per_step.sum(1) / m.sum(1).clamp(min=1)).sum() / len(idx)
+                loss.backward()
+                with torch.no_grad():
+                    if "logp_gap" not in stats:               # nothing is updated yet: sampler and trainer must agree
+                        stats["logp_gap"] = float(((new_lp - old_lp[part]).abs() * m).sum() / m.sum().clamp(min=1))
+                    clipped = ((ratio < 1 - cfg.clip_low) | (ratio > 1 + cfg.clip_high)).float()
+                    stats["loss"] += loss.item()
+                    stats["kl"] += float((kl * m).sum() / n_steps)
+                    stats["clip_frac"] += float((clipped * m).sum() / n_steps)
+                    stats["ratio_max"] = max(stats["ratio_max"], float((ratio * m).max()))
+            torch.nn.utils.clip_grad_norm_(params, cfg.max_grad_norm)
+            opt.step()
+            n_updates += 1
+    for k in ("loss", "kl", "clip_frac"):
+        stats[k] /= max(n_updates, 1)
+    return stats
+
+
 def grpo_update(policy, ref, opt, prefix, ro: P.Rollout, adv: torch.Tensor,
                 cfg: GRPOConfig, prefix_fn=None, ref_prefix=None, params=None) -> dict:
-    """One GRPO update on a batch of rollouts. adv: (B,) per-sequence advantages.
+    """One GRPO update on a batch of rollouts of our own model. adv: (B,) per-sequence advantages.
 
     prefix     : (B, K, d) prefixes the rollouts were sampled with.
     prefix_fn  : optional idx -> (b, K, d) prefixes WITH grad, for a trainable
@@ -65,43 +110,14 @@ def grpo_update(policy, ref, opt, prefix, ro: P.Rollout, adv: torch.Tensor,
     ref_prefix : prefixes for the frozen reference model; defaults to prefix.
     params     : parameters to gradient-clip; defaults to the policy's.
     """
-    B = ro.steps.size(0)
-    params = list(policy.parameters()) if params is None else params
     with torch.no_grad():
         ref_lp = P.sequence_logprob(ref, prefix if ref_prefix is None else ref_prefix, ro.steps, ro.mask)
-    old_lp = ro.logp
-    stats = {"loss": 0.0, "kl": 0.0, "clip_frac": 0.0, "ratio_max": 0.0}
-    n_updates = 0
-    for _ in range(cfg.epochs):
-        perm = torch.randperm(B, device=ro.steps.device)
-        for idx in perm.chunk(cfg.minibatches):
-            m = ro.mask[idx].float()
-            pre_mb = prefix[idx] if prefix_fn is None else prefix_fn(idx)
-            new_lp = P.sequence_logprob(policy, pre_mb, ro.steps[idx], ro.mask[idx])
-            ratio = torch.exp(new_lp - old_lp[idx])
-            A = adv[idx].unsqueeze(1)
-            surr = torch.minimum(ratio * A, ratio.clamp(1 - cfg.clip_low, 1 + cfg.clip_high) * A)
-            d = ref_lp[idx] - new_lp
-            kl = torch.exp(d) - d - 1                         # k3 estimator, >= 0
-            per_step = -(surr - cfg.kl_beta * kl) * m
-            if cfg.agg == "token":
-                loss = per_step.sum() / m.sum().clamp(min=1)
-            else:
-                loss = (per_step.sum(1) / m.sum(1).clamp(min=1)).mean()
-            opt.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, cfg.max_grad_norm)
-            opt.step()
-            with torch.no_grad():
-                clipped = ((ratio < 1 - cfg.clip_low) | (ratio > 1 + cfg.clip_high)).float()
-                stats["loss"] += loss.item()
-                stats["kl"] += float((kl * m).sum() / m.sum().clamp(min=1))
-                stats["clip_frac"] += float((clipped * m).sum() / m.sum().clamp(min=1))
-                stats["ratio_max"] = max(stats["ratio_max"], float((ratio * m).max()))
-            n_updates += 1
-    for k in ("loss", "kl", "clip_frac"):
-        stats[k] /= max(n_updates, 1)
-    return stats
+
+    def policy_lp(idx):
+        return P.sequence_logprob(policy, prefix[idx] if prefix_fn is None else prefix_fn(idx), ro.steps[idx], ro.mask[idx])
+
+    return clipped_update(policy_lp, ref_lp, ro.logp, ro.mask, adv, opt,
+                          list(policy.parameters()) if params is None else params, cfg)
 
 
 def main():
