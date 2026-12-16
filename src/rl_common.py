@@ -273,6 +273,9 @@ def seed_all(seed: int):
 
 def pick_device() -> torch.device:
     if torch.cuda.is_available():
+        # Runs that share a GPU must not cache memory the others need (slurm/rl/pack.slurm sets this).
+        if os.environ.get("GPU_MEM_FRACTION"):
+            torch.cuda.set_per_process_memory_fraction(float(os.environ["GPU_MEM_FRACTION"]))
         return torch.device("cuda")
     if torch.backends.mps.is_available():
         return torch.device("mps")

@@ -18,3 +18,17 @@ COMMON="--prompts $PROMPTS --reward-workers ${SLURM_CPUS_PER_TASK:-8}"
 
 echo "Job $SLURM_JOB_ID ${SLURM_ARRAY_TASK_ID:+task $SLURM_ARRAY_TASK_ID} on $SLURMD_NODENAME at $(date)"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+
+# Let several processes use the GPU at the same time instead of taking turns (NVIDIA multi-process service).
+start_mps() {
+  export CUDA_MPS_PIPE_DIRECTORY=/tmp/mps-$USER-$SLURM_JOB_ID CUDA_MPS_LOG_DIRECTORY=/tmp/mps-log-$USER-$SLURM_JOB_ID
+  mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
+  if command -v nvidia-cuda-mps-control > /dev/null && nvidia-cuda-mps-control -d; then
+    trap stop_mps EXIT
+    echo "MPS on"
+  else
+    unset CUDA_MPS_PIPE_DIRECTORY CUDA_MPS_LOG_DIRECTORY
+    echo "MPS not available: runs take turns on the GPU"
+  fi
+}
+stop_mps() { echo quit | nvidia-cuda-mps-control > /dev/null 2>&1; }
