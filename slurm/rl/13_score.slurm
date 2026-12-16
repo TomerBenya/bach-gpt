@@ -5,7 +5,7 @@
 #SBATCH --time=06:00:00
 #SBATCH --output=logs/rl_13_score_%j.out
 # CPU only. Score systems from their MIDI files with one shared pipeline:
-#   sbatch --account=<ACCOUNT> --export=ALL,AUDIO=1 slurm/rl/13_score.slurm runs/eval_a runs/eval_b ...
+#   AUDIO=1 sbatch --account=<ACCOUNT> slurm/rl/13_score.slurm runs/eval_a runs/eval_b ...
 # AUDIO=1 also renders the pieces and computes CLAP and FAD (slower). REAL=1 first exports real MidiCaps pieces:
 # the test captions' own files (upper reference) and 2,000 other official test files (reference set for FAD).
 set -euo pipefail
