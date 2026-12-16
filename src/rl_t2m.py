@@ -7,7 +7,7 @@ One action is one REMI token. The model runs with the attention windows it was t
 scores better that way and can be sampled with a cache. Only the decoder is trained; the T5 caption encoder stays
 frozen, as in the authors' own training. The KL penalty pulls towards the public checkpoint.
 
-A run that was cut short continues from <out>/state.pt when it is started again.
+A run that was cut short, or paused with --pause-after, continues from <out>/state.pt when it is started again.
 """
 
 from __future__ import annotations
@@ -41,7 +41,8 @@ def main():
     p.add_argument("--micro", type=int, default=4, help="pieces per backward pass; changes memory and speed, not the result")
     p.add_argument("--amp", action="store_true", help="bf16 for the reference and the update; the sampler stays in 32 bit")
     p.add_argument("--eval-every", type=int, default=25, help="0 = never")
-    p.add_argument("--save-every", type=int, default=25)
+    p.add_argument("--save-every", type=int, default=25, help="iterations between two states to continue from")
+    p.add_argument("--pause-after", type=int, default=0, help="stop after this iteration and keep the state (0 = run to the end)")
     p.add_argument("--reward-workers", type=int, default=8)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", required=True)
@@ -125,9 +126,11 @@ def main():
                 peak_gb=torch.cuda.max_memory_allocated() / 2**30 if dev.type == "cuda" else 0.0)
         if a.eval_every and it % a.eval_every == 0:
             quick_eval(it)
-        if it % a.save_every == 0 and it < a.iters:
+        if it < a.iters and (it % a.save_every == 0 or it == a.pause_after):
             torch.save({"policy_state_dict": policy.state_dict(), "opt": opt.state_dict(), "iter": it}, out / "state.tmp")
             os.replace(out / "state.tmp", state)       # never a half-written file
+            if it == a.pause_after:
+                return
     torch.save({"policy_state_dict": policy.state_dict(), "args": vars(a), "iter": a.iters}, final)
     state.unlink(missing_ok=True)
     pool.shutdown()

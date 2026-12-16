@@ -167,17 +167,8 @@ def test_train_resume_and_evaluate(fakes, tmp_path):
     assert all(x["logp_gap"] < 1e-4 for x in log if "loss" in x)
     assert not (whole / "state.pt").exists()           # only needed while the run is going
 
-    real_save = torch.save                             # stop the second run right after it saved its state at iteration 2
-
-    def stop_after_state(obj, path):
-        real_save(obj, path)
-        if "opt" in obj:
-            raise KeyboardInterrupt
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(torch, "save", stop_after_state)
-        with pytest.raises(KeyboardInterrupt):
-            fakes(rl_t2m, "--iters", 4, "--out", cut, *opts)
-    (cut / "state.tmp").rename(cut / "state.pt")
+    fakes(rl_t2m, "--iters", 4, "--out", cut, *opts, "--pause-after", 3)
+    assert (cut / "state.pt").exists() and not (cut / "policy_final.pt").exists()
     fakes(rl_t2m, "--iters", 4, "--out", cut, *opts)
     a, b = weights(whole / "policy_final.pt"), weights(cut / "policy_final.pt")
     assert all(torch.allclose(a[k], b[k], atol=1e-6) for k in a)               # interrupted or not: the same model

@@ -1,0 +1,3 @@
+t2m_pilot_lr1e-5 python3 src/rl_t2m.py --prompts $PROMPTS --reward-workers $W --prompts-per-iter 32 --group 8 --minibatches 4 --amp --micro 8 --iters 250 --lr 1e-5 --seed 0 --eval-every 20 --save-every 20 --pause-after 40 --out runs/t2m_grpo_lr1e-5_s0
+t2m_pilot_lr2e-5 python3 src/rl_t2m.py --prompts $PROMPTS --reward-workers $W --prompts-per-iter 32 --group 8 --minibatches 4 --amp --micro 8 --iters 250 --lr 2e-5 --seed 0 --eval-every 20 --save-every 20 --pause-after 40 --out runs/t2m_grpo_lr2e-5_s0
+t2m_pilot_lr4e-5 python3 src/rl_t2m.py --prompts $PROMPTS --reward-workers $W --prompts-per-iter 32 --group 8 --minibatches 4 --amp --micro 8 --iters 250 --lr 4e-5 --seed 0 --eval-every 20 --save-every 20 --pause-after 40 --out runs/t2m_grpo_lr4e-5_s0
