@@ -89,6 +89,7 @@ def main():
     summary.update(C.summarize([r["scores"] for r in records]))
     summary.update(C.best_of_n(by_prompt))
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    C.save_scores(out / "scores.json.gz", prompts, records, vars(a))
     print(json.dumps(summary, indent=2))
 
     # A few listenable examples: best and worst sample for the first prompts.

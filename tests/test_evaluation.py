@@ -89,3 +89,33 @@ def test_clap_score_averages_windows_and_counts_silence_as_zero():
     cos, top = A.clap_per_file(z)
     assert cos.tolist() == [0.5, 0.0, 1.0] and top[1] == 0 and top[2] == 1
     assert A.pick(dict(z, vgg=None), "clap", [True, False, False]).shape == (2, 512)
+
+
+def _score_file(run, locs, matrix, gz_name="scores.json.gz"):
+    import rl_common as C
+    run.mkdir(parents=True)
+    prompts = [C.Prompt(l, R.Target(0, False), l) for l in locs]
+    recs = [{"prompt": i, "sample": j, "scores": {"reward": v, "valid": 1.0}} for i, row in enumerate(matrix) for j, v in enumerate(row)]
+    C.save_scores(run / gz_name, prompts, recs, {"seed": 0})
+
+
+def test_compare_drops_leaked_captions_and_pairs_by_caption(tmp_path, capsys, monkeypatch):
+    import compare as K
+    locs = [f"l{i}" for i in range(20)]
+    base = [[0.1 * (i % 5), 0.1 * (i % 5) + 0.2] for i in range(20)]
+    better = [[v + 0.3 for v in row] for row in base]
+    better[0] = [9.0, 9.0]                                  # a leaked caption that would dominate the mean
+    _score_file(tmp_path / "base", locs, base)
+    for s in range(2):
+        _score_file(tmp_path / f"m_s{s}", locs, [[v + 0.02 * s for v in row] for row in better])
+    (tmp_path / "leaked.txt").write_text("l0\n")
+    monkeypatch.setattr(sys, "argv", ["x", f"base={tmp_path}/base", f"m={tmp_path}/m_s0,{tmp_path}/m_s1", "--baseline", "base",
+                                      "--drop", str(tmp_path / "leaked.txt"), "--out", str(tmp_path / "o.json")])
+    K.main()
+    import json
+    o = json.loads((tmp_path / "o.json").read_text())
+    d = o["m"]["difference"]["reward"]
+    assert d["captions"] == 19 and d["mean"] == pytest.approx(0.31, abs=1e-6)      # the same +0.31 for every caption ...
+    assert d["low"] == pytest.approx(0.31, abs=1e-6)                               # ... so the paired interval has no width
+    assert o["m"]["reward"]["sd"] == pytest.approx(0.02 / np.sqrt(2), abs=1e-6) and o["m"]["reward"]["seeds"] == 2
+    assert "1 leaked captions dropped" in capsys.readouterr().out

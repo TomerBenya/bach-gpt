@@ -232,6 +232,23 @@ def make_quick_eval(a, comp, policy, device, log, n_prompts: int = 64, n: int = 
     return quick_eval
 
 
+SCORE_COLS = ("reward", "key_exact", "key", "instruments", "valid", "pc_entropy", "length", "n_notes", "duration_s",
+              "kl_to_base")
+
+
+def save_scores(path, prompts, records, meta: Dict):
+    """Per-sample scores as a small gzipped JSON: {"location": [...], "cols": {name: captions x samples}}.
+
+    This is what the results tables are built from (compare.py); samples.pt stays on the cluster."""
+    import gzip
+    by = [[] for _ in prompts]
+    for r in sorted(records, key=lambda r: (r["prompt"], r["sample"])):
+        by[r["prompt"]].append(r["scores"])
+    cols = {c: [[round(float(s[c]), 4) for s in row] for row in by] for c in SCORE_COLS if c in records[0]["scores"]}
+    with gzip.open(path, "wt") as f:
+        json.dump({"meta": meta, "location": [p.location for p in prompts], "cols": cols}, f)
+
+
 # --- Logging / misc --------------------------------------------------------------
 
 class JsonlLogger:
