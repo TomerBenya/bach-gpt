@@ -22,7 +22,6 @@ fi
 echo "extracted at $(date): $(find data/midicaps/lmd_full -name '*.mid' | wc -l) files"
 
 python3 src/rebuild_base_list.py draw --src data/midicaps/lmd_full --out data/base_files_10k.txt
-python3 src/rebuild_base_list.py draw --src data/midicaps/lmd_full --out data/base_files_10k_control.txt --ordered
 export OMP_NUM_THREADS=22
 python3 src/rebuild_base_list.py verify --src data/midicaps/lmd_full --list data/base_files_10k.txt \
   --workers 22 --out runs/base_list_check.json

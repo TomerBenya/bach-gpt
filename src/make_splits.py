@@ -1,17 +1,21 @@
 """Build the frozen dev/test splits in splits/ and report base-model leakage.
 
-  python src/make_splits.py --base-list data/midicaps_10k.jsonl
+  python src/make_splits.py --base-list data/base_files_10k.txt --copies runs/near_copies.npz
 
 --base-list names the files the base model, the CLAP model and the prefix projector
-were trained on (checkpoint args: data/midicaps_10k.jsonl). It can be that captions
-jsonl or a plain list of file names, one per line. Files are matched by name, which
-in LMD is the MD5 of the content, so the folder they sat in does not matter.
+were trained on (rebuild_base_list.py): a plain list of file names, one per line, or a
+captions jsonl. Files are matched by name, which in LMD is the MD5 of the content, so
+the folder they sat in does not matter.
 
 test.txt : the 512 captions every run before 2026-12-16 was evaluated on, minus the
            files in --base-list. Leaked files are dropped, never replaced: a redraw
            would bring in captions that earlier RL runs trained on.
 dev.txt  : 256 rows outside MidiCaps' official test set that the base model never saw
            and whose caption text does not also appear in the test captions.
+
+test_no_copies.txt : the test captions whose piece has no near-copy anywhere in MidiCaps
+           (near_copies.py). LMD holds many versions of the same song under different names.
+           No system can have trained on a version of these pieces, whatever files it used.
 
 The results are committed and frozen: an existing split is only overwritten with
 --force, or when it is marked PROVISIONAL (built with --no-base-list).
@@ -80,6 +84,7 @@ def main():
     g.add_argument("--base-list", help="files the base model was trained on (captions jsonl or plain list)")
     g.add_argument("--no-base-list", action="store_true",
                    help="the list is not available yet: build splits marked PROVISIONAL")
+    p.add_argument("--copies", help="near_copies.py output; also writes test_no_copies.txt")
     p.add_argument("--out", type=Path, default=C.SPLITS_DIR)
     p.add_argument("--force", action="store_true")
     a = p.parse_args()
@@ -97,6 +102,13 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     for name, rows in (("test", test), ("dev", dev), ("test_leaked", leaked)):
         (a.out / f"{name}.txt").write_text("".join(q.location + "\n" for q in rows))
+    if a.copies:
+        import numpy as np
+        c = np.load(a.copies)
+        single = set(c["ids"][c["copies"] == 0])
+        alone = [q for q in test if file_id(q.location) in single]
+        (a.out / "test_no_copies.txt").write_text("".join(q.location + "\n" for q in alone))
+        print(f"test captions without any near-copy in MidiCaps: {len(alone)}")
     if a.no_base_list:
         marker.write_text("Built without the list of files the base model was trained on, so dev and test may\n"
                           "contain some of them. Rebuild: python src/make_splits.py --base-list <list>\n")

@@ -6,9 +6,12 @@ The training run drew its files with (slurm/overnight_compound_10k.slurm, commit
     random.seed(42)
     sample = random.sample(all_files, 10000)
 
-rglob does not sort, so the draw depends on the order in which the file system lists a
-folder. On NYU Burst's /scratch that order depends only on the file names, so repeating
-the draw on the same archive, on that file system, gives the same files.
+Two things about that draw are not in the repo:
+- The folder did not hold all of MidiCaps, only the first 50,000 rows of train.json that are not test rows. Found
+  with find_base_files.py: the files the model knows come from the first five folders of train.json and a part of
+  the sixth, and never from test rows.
+- rglob does not sort, so the draw depends on the order in which the file system lists a folder. On NYU Burst's
+  /scratch that order depends only on the file names, so the draw can be repeated there (and only there).
 
   python src/rebuild_base_list.py draw   --src data/midicaps/lmd_full --out data/base_files_10k.txt
   python src/rebuild_base_list.py verify --src data/midicaps/lmd_full --list data/base_files_10k.txt
@@ -35,15 +38,26 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-N_FILES, DRAW_SEED = 10000, 42
+N_ROWS, N_FILES, DRAW_SEED = 50000, 10000, 42
 BLOCK, SPLIT_RATIO, SPLIT_SEED, BATCH = 512, 0.9, 17, 32
 
 
-def draw(src: Path, n: int = N_FILES, seed: int = DRAW_SEED, ordered: bool = False) -> tuple[list, int]:
-    """The draw of the training job. ordered=True sorts first, which gives a different (wrong) sample."""
-    files = list(src.rglob("*.mid"))
-    if ordered:
-        files.sort()
+def extracted_rows(prompts: str, n_rows: int = N_ROWS) -> set:
+    """Locations of the first n_rows rows of train.json that are not official test rows."""
+    out = []
+    with open(prompts) as f:
+        for line in f:
+            r = json.loads(line)
+            if str(r.get("test_set")).lower() not in ("true", "1"):
+                out.append(r["location"])
+                if len(out) == n_rows:
+                    break
+    return set(out)
+
+
+def draw(src: Path, keep: set, n: int = N_FILES, seed: int = DRAW_SEED) -> tuple[list, int]:
+    """The draw of the training job from the files in `keep` (locations such as lmd_full/1/abc.mid)."""
+    files = [f for f in src.rglob("*.mid") if f"{src.name}/{f.relative_to(src)}" in keep]
     rng = random.Random(seed)            # same stream as random.seed(seed) + random.sample
     return rng.sample(files, min(n, len(files))), len(files)
 
@@ -127,7 +141,7 @@ def main():
     d = sub.add_parser("draw")
     d.add_argument("--src", type=Path, required=True)
     d.add_argument("--out", type=Path, required=True)
-    d.add_argument("--ordered", action="store_true", help="sort first: a wrong sample, as a control for verify")
+    d.add_argument("--prompts", default="data/midicaps_prompts.jsonl", help="rows in the order of train.json")
     v = sub.add_parser("verify")
     v.add_argument("--src", type=Path, required=True)
     v.add_argument("--list", type=Path, required=True)
@@ -136,7 +150,7 @@ def main():
     v.add_argument("--out")
     a = p.parse_args()
     if a.cmd == "draw":
-        sample, total = draw(a.src, ordered=a.ordered)
+        sample, total = draw(a.src, extracted_rows(a.prompts))
         a.out.write_text("".join(f.name + "\n" for f in sample))
         print(f"drew {len(sample)} of {total} files -> {a.out}")
     else:

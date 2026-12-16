@@ -1,4 +1,5 @@
 """The rebuilt training set must match compound_dataset.py step for step."""
+import json
 import random
 import sys
 from pathlib import Path
@@ -23,14 +24,22 @@ def _write(path, seed, n=60):
 
 
 def test_draw_matches_the_training_job(tmp_path):
-    for i in range(50):
-        (tmp_path / "lmd_full" / "ab"[i % 2]).mkdir(parents=True, exist_ok=True)
-        (tmp_path / "lmd_full" / "ab"[i % 2] / f"{i:03d}.mid").touch()
-    files = list((tmp_path / "lmd_full").rglob("*.mid"))
+    """The job ran on a folder that only held the first rows of train.json without the test rows."""
+    full, part = tmp_path / "a" / "lmd_full", tmp_path / "b" / "lmd_full"
+    rows = [{"location": f"lmd_full/{'ab'[i % 2]}/{i:03d}.mid", "test_set": i % 10 == 0} for i in range(80)]
+    (tmp_path / "p.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    kept = [r["location"] for r in rows if not r["test_set"]][:50]
+    for r in rows:
+        for root in [full] + ([part] if r["location"] in kept else []):
+            f = root.parent / r["location"]
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.touch()
+    keep = B.extracted_rows(str(tmp_path / "p.jsonl"), 50)
+    assert keep == set(kept)
     random.seed(42)
-    want = random.sample(files, 20)
-    got, total = B.draw(tmp_path / "lmd_full", n=20)
-    assert got == want and total == 50
+    want = random.sample([f.name for f in full.rglob("*.mid") if f.name in {f.name for f in part.rglob("*.mid")}], 20)
+    got, total = B.draw(full, keep, n=20)
+    assert [f.name for f in got] == want and total == 50
 
 
 def test_chunks_and_split_match_compound_dataset(tmp_path):
