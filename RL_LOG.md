@@ -429,3 +429,27 @@ runs, and the update rule is the same code (`clipped_update`; after splitting it
   token step after the other (17 ms), not by the GPU. A batch of 256 pieces costs as much time as one of 128, so we use 256.
 - Sampling in 16 bit is not faster (15.9 against 16.6 ms per step) and moves the log-probabilities by up to 0.25, so we do not.
 
+**Learning rate** (job 81337, 0.84 GPU-hours). 40 iterations of 32 captions x 8 pieces, seed 0, whole pieces of 2,000 tokens. The
+three runs share one GPU (68 s per iteration) and see the same captions in the same order.
+
+| Learning rate | Reward on training captions, it. 1-10 | 11-20 | 21-30 | 31-40 | Dev reward (64 captions x 4) at it. 0 / 20 / 40 | KL per piece, it. 31-40 |
+|---|---|---|---|---|---|---|
+| 1e-5 | 0.530 | 0.551 | 0.559 | 0.574 | 0.569 / 0.630 / 0.621 | 31 |
+| 2e-5 | 0.521 | 0.550 | 0.570 | 0.596 | 0.569 / 0.632 / 0.632 | 73 |
+| 4e-5 | 0.532 | 0.567 | 0.580 | 0.579 | 0.569 / 0.634 / 0.617 | 120 |
+
+- All three learn. Validity goes from 97 to 99-100%, pitch-class entropy stays at 2.7 and the length at 1,900 to 2,000 tokens.
+- The dev numbers do not separate the three (256 pieces, standard error about 0.02). The training captions do: in iterations 31-40,
+  2e-5 is ahead of 1e-5 by 0.022 (standard error 0.005, paired by iteration) and of 4e-5 by 0.017 (0.006), with 40% less KL than
+  4e-5. **Decision: 2e-5.** One seed only, so this picks a setting and is not a result.
+
+**Shorter training pieces.** One score for 2,000 tokens is a weak signal, and sampling is most of the cost. On 96 dev captions x 4
+pieces of the public model, the reward of the first 1,024 tokens agrees with that of the whole piece with r = 0.70 within a caption
+(512 tokens: 0.40, and 17% of those pieces are shorter than the 8 seconds the verifier asks for). The final runs therefore train on
+the first 1,024 tokens, at half the price. Every evaluation uses whole pieces. All three seeds start from the public model, so they
+have the same history; the pilot's seed 0 is not continued.
+
+**Final runs** (job 81577, submitted 22:20 UTC, limit 3 h 55 min so that the test stays below 5 GPU-hours): learning rate 2e-5,
+300 iterations, seeds 0 to 2, then the test captions with 8 pieces each at temperature 1. The public model runs on the same
+captions at temperature 1 as well; Phase 1 has it at 0.9, its best setting on dev.
+
