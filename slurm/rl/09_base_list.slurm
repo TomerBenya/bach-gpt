@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=rl-09-base-list
 #SBATCH --partition=n2c48m24
-#SBATCH --cpus-per-task=44
+#SBATCH --cpus-per-task=24
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/rl_09_base_list_%j.out
 # CPU only. Extract MidiCaps, repeat the draw of the base model's 10k training files and check it
@@ -25,5 +25,5 @@ python3 src/rebuild_base_list.py draw --src data/midicaps/lmd_full --out data/ba
 python3 src/rebuild_base_list.py draw --src data/midicaps/lmd_full --out data/base_files_10k_control.txt --ordered
 export OMP_NUM_THREADS=22
 python3 src/rebuild_base_list.py verify --src data/midicaps/lmd_full --list data/base_files_10k.txt \
-  --workers 40 --out runs/base_list_check.json
+  --workers 22 --out runs/base_list_check.json
 echo "done at $(date)"
