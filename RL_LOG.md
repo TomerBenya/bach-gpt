@@ -226,8 +226,8 @@ difference.
 - Limits of this comparison: GRPO was trained on this reward and Text2midi was not, and our pieces are shorter. The checks the
   reward never saw follow below.
 
-**Offline methods, settings chosen on dev** (job 80742, 1.0 GPU-h on 10,000 captions x 8 base samples; seed 0; 256 dev captions
-x 8). The base model gets 0.31 on dev.
+**Offline methods, settings chosen on dev** (job 80742, 0.79 GPU-h; training data: 10,000 captions x 8 base samples; seed 0; 256
+dev captions x 8). The base model gets 0.309 in the in-training check (first 64 dev captions x 4).
 
 | Method | Dev reward by setting |
 |---|---|
