@@ -55,8 +55,9 @@ def load_run(run: Path, drop: set) -> Dict[str, Dict[str, np.ndarray]]:
             if l and l not in drop:
                 out.setdefault("clap", {}).setdefault(l, []).append(r["clap"])
                 out.setdefault("clap_top1", {}).setdefault(l, []).append(r["top1"])
-        for k in ("fad_vggish", "fad_clap"):
-            out[k] = {WHOLE: [d[k]]}
+        for k in ("fad_vggish", "fad_clap", "fad_vggish_20s", "fad_clap_20s"):
+            if k in d:
+                out[k] = {WHOLE: [d[k]]}
     f = run / "independent.json"
     if f.exists():
         for r in json.loads(f.read_text()).get("rows", []):
@@ -110,7 +111,7 @@ def best_of(runs: List[Dict], n: int):
 
 
 METRICS = ("reward", "key_exact", "instruments", "valid", "pc_entropy", "ck", "ckd", "tb", "tbt", "ts_ok", "key_kk", "clap", "clap_top1",
-           "own_top1", "fad_vggish", "fad_clap", "duration_s", "kl_to_base", "length")
+           "own_top1", "fad_vggish", "fad_clap", "fad_vggish_20s", "fad_clap_20s", "duration_s", "kl_to_base", "length")
 PCT = {"key_exact", "valid", "ck", "ckd", "tb", "tbt", "ts_ok", "key_kk", "clap_top1", "own_top1"}
 ONE_DIGIT = PCT | {"kl_to_base", "length", "duration_s"}
 

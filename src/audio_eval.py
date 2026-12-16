@@ -215,28 +215,33 @@ def clap_per_file(z, keep=None) -> tuple:
     return cos, top
 
 
-def pick(z, name, keep) -> np.ndarray:
+def pick(z, name, keep, first: int = None) -> np.ndarray:
+    """Embeddings of the kept files, optionally only the first few windows of each."""
     ends = np.cumsum(z[name + "_n"])
-    parts = [z[name][e - n:e] for e, n, k in zip(ends, z[name + "_n"], keep) if k]
+    parts = [z[name][e - n:e][:first] for e, n, k in zip(ends, z[name + "_n"], keep) if k]
     return np.concatenate(parts)
 
 
 def score(runs, reference: Path, drop: set, samples: int):
     ref = load(reference)
     everything = np.ones(len(ref["prompt"]), bool)
-    rv, rc = pick(ref, "vgg", everything), pick(ref, "clap", everything)
+    # FAD over all of the audio (up to 40 s), and over the first 20 s only: systems write pieces of different length, and
+    # an opening sounds different from the middle of a piece
+    cuts = {"": (None, None), "_20s": (20, 2)}           # VGGish frames of 0.96 s, CLAP windows of 10 s
+    refs = {c: (pick(ref, "vgg", everything, nv), pick(ref, "clap", everything, nc)) for c, (nv, nc) in cuts.items()}
     for run in runs:
         z = load(run)
         keep = ~np.isin(z["location"], list(drop))
         cos, top = clap_per_file(z, keep)
-        fads, cfads = [], []
+        fad = {}
         for s in sorted(set(z["sample"]))[:samples]:     # FAD depends on the set size: one piece per caption each time
             k = keep & (z["sample"] == s)
-            fads.append(frechet(pick(z, "vgg", k), rv))
-            cfads.append(frechet(pick(z, "clap", k), rc))
+            for c, (nv, nc) in cuts.items():
+                fad.setdefault("fad_vggish" + c, []).append(frechet(pick(z, "vgg", k, nv), refs[c][0]))
+                fad.setdefault("fad_clap" + c, []).append(frechet(pick(z, "clap", k, nc), refs[c][1]))
         out = {"run": run.name, "files": int(keep.sum()), "reference_files": len(everything), "clap": float(cos[keep].mean()),
-               "clap_R@1": float(top[keep].mean()), "captions": len(np.unique(z["caption"][keep])), "fad_vggish": float(np.mean(fads)),
-               "fad_clap": float(np.mean(cfads)), "silent": int((z["clap_n"][keep] == 0).sum()),
+               "clap_R@1": float(top[keep].mean()), "captions": len(np.unique(z["caption"][keep])), **{n: float(np.mean(v)) for n, v in fad.items()},
+               "silent": int((z["clap_n"][keep] == 0).sum()),
                "median_seconds": float(np.median(z["seconds"][keep])),
                "rows": [{"prompt": int(p), "sample": int(s), "clap": round(float(c), 4), "top1": int(t)}
                         for p, s, c, t in zip(z["prompt"], z["sample"], cos, top)]}

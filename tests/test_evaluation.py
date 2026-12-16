@@ -89,6 +89,7 @@ def test_clap_score_averages_windows_and_counts_silence_as_zero():
     cos, top = A.clap_per_file(z)
     assert cos.tolist() == [0.5, 0.0, 1.0] and top[1] == 0 and top[2] == 1
     assert A.pick(dict(z, vgg=None), "clap", [True, False, False]).shape == (2, 512)
+    assert A.pick(z, "clap", [True, True, True], 1).tolist() == [text[0].tolist(), text[2].tolist()]     # first window of each
 
 
 def test_audio_score_from_files(tmp_path, monkeypatch):
@@ -112,7 +113,7 @@ def test_audio_score_from_files(tmp_path, monkeypatch):
     assert len(reads) == 3 * len(set(reads))                         # every array is read once per file, not once per piece
     near, far = (json.loads((tmp_path / r / "audio.json").read_text()) for r in ("near", "far"))
     assert near["files"] == 2 * (n - 1) and near["captions"] == n - 1 and near["clap_R@1"] == 1.0
-    assert near["fad_vggish"] < far["fad_vggish"]
+    assert near["fad_vggish"] < far["fad_vggish"] and near["fad_vggish_20s"] == near["fad_vggish"]     # 3 windows each
 
 
 def test_caption_ranking_ignores_the_captions_of_dropped_files():
