@@ -12,6 +12,10 @@
 # job is submitted again, so a job that was cut short can simply be resubmitted.
 source slurm/rl/_env.sh
 LIST=$1; K=${2:-3}
+if [ "$K" -gt 1 ]; then                # share the GPU; every run may use 1/K of its memory
+  start_mps
+  export GPU_MEM_FRACTION=$(python3 -c "print(round(0.97 / $K, 3))")
+fi
 export PROMPTS OMP_NUM_THREADS=1 W=$(( SLURM_CPUS_PER_TASK / K > 2 ? SLURM_CPUS_PER_TASK / K - 1 : 2 ))
 mkdir -p runs/.done logs/runs
 one() {                              # $1 = the whole line

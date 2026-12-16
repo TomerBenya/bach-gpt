@@ -276,6 +276,9 @@ def pick_device() -> torch.device:
         # Runs that share a GPU must not cache memory the others need (slurm/rl/pack.slurm sets this).
         if os.environ.get("GPU_MEM_FRACTION"):
             torch.cuda.set_per_process_memory_fraction(float(os.environ["GPU_MEM_FRACTION"]))
+        # 3.5x faster updates. Sampler and trainer then differ by at most 0.014 in log-probability per step
+        # (mean 0.0005; src/bench_rl.py), far below the clip range of 0.2.
+        torch.backends.cuda.matmul.allow_tf32 = True
         return torch.device("cuda")
     if torch.backends.mps.is_available():
         return torch.device("mps")

@@ -13,12 +13,20 @@ caption's key and instruments, and compares against best-of-N.
 | `src/rl_common.py` | MidiCaps prompts + targets, parallel reward pool, best-of-N estimator, reward modes |
 | `src/rl_generate.py` | Sample N per prompt, score, save; = evaluation, best-of-N baseline, DPO data |
 | `src/rl_dpo.py` | DPO / IPO / R-DPO on verifier-ranked pairs |
+| `src/rl_bc.py` | Filtered behaviour cloning: supervised training on the best base sample per caption, from the same data as DPO |
 | `src/rl_grpo.py` | GRPO (+ Dr. GRPO / DAPO variants, KL, reward-hacking ablation) |
 | `src/rl_report.py` | One results table (mean ± sd over seeds) + training curves |
 | `src/rl_independent_eval.py` | Re-scores saved samples with checks the reward never saw: CLAP caption retrieval and a second key detector |
-| `slurm/rl/` | Setup + one job per stage |
+| `src/text2midi.py`, `src/check_text2midi.py` | Runs the public Text2midi model on our captions; the check compares it with the authors' code |
+| `src/export_midi.py` | MIDI files of any run (or of the real MidiCaps pieces) as one zip, so all systems are scored from files |
+| `src/protocol_eval.py` | The papers' scores (CK, CKD, TB, TBT, meter) with music21 9.1.0, plus our verifier, from the MIDI files |
+| `src/audio_eval.py` | Renders the files and computes LAION-CLAP similarity and Frechet audio distance |
+| `src/compare.py` | Results table: mean ± sd over seeds, 95% intervals over captions, paired differences |
 | `src/make_splits.py` | Builds the frozen dev/test splits and reports base-model leakage |
-| `tests/` | 51 tests: verifier, log-prob exactness, GRPO raises a toy reward, end-to-end script runs |
+| `src/find_base_files.py`, `src/rebuild_base_list.py` | Which files the base model was trained on: decided per file from the model itself; the redrawn list did not match |
+| `src/bench_rl.py` | Seconds per part of a GRPO iteration, and sampler/trainer agreement on the GPU |
+| `slurm/rl/` | Setup, one job per stage, and `pack.slurm`, which runs a list of commands side by side on one GPU |
+| `tests/` | 84 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
 
 ## Design decisions worth knowing
 
@@ -38,7 +46,21 @@ caption's key and instruments, and compares against best-of-N.
 - **What the base model saw:** the published checkpoints come from the 10k-file run (`results/compound_10k_v2`,
   captions `data/midicaps_10k.jsonl`), per the args stored in the CLAP and prefix checkpoints.
 
-## Run order (from the repo root on the cluster)
+## Phase 1 runs (from the repo root on the cluster)
+
+```bash
+sbatch --account=<ACCOUNT> slurm/rl/12_eval_env.slurm                 # once: music21 9.1.0, FluidSynth, caption file
+bash slurm/rl/lists/make_phase1.sh                                    # writes the run lists
+sbatch --account=<ACCOUNT> --job-name=tune slurm/rl/pack.slurm slurm/rl/lists/tune_offline.txt 3    # K runs at a time
+sbatch --account=<ACCOUNT> --job-name=grpo_s0 slurm/rl/pack.slurm slurm/rl/lists/grpo_s0.txt 3
+sbatch --account=<ACCOUNT> --export=ALL,AUDIO=1,REAL=1 slurm/rl/13_score.slurm runs/eval_p1_grpo_s0 ...   # CPU only
+python src/compare.py --drop splits/test_leaked.txt --baseline base base=runs/base_eval_t1 grpo=runs/eval_p1_grpo_s0,...
+```
+
+A finished run leaves `runs/.done/<name>`, so a job that was cut short can be submitted again. Text2midi's weights
+(`amaai-lab/text2midi`) go to `ext/text2midi`, the extracted MidiCaps files to `data/midicaps`.
+
+## First runs, December 2 and 3 (one job per stage)
 
 ```bash
 ROOT=/scratch/$USER/bach-gpt bash slurm/rl/00_setup_login.sh          # login node, once
@@ -74,20 +96,7 @@ What to watch in the logs: `eval_reward`, `eval_valid` (falling = hacking), `kl`
 `eval_length` (R-DPO story), `chosen_logratio` and `rejected_logratio` both falling (likelihood displacement),
 `frac_flat_groups` (high = no learning signal).
 
-## GPU budget (300 A100-hours)
-
-Estimates until 01 reports real throughput:
-
-| Stage | Jobs | Est. GPU-h |
-|---|---|---|
-| 01 baseline | 1 | ~1 |
-| 02 DPO data (80k rollouts) | 1 | ~2–3 |
-| 03 DPO/IPO/R-DPO | 12 | ~12 |
-| 04 GRPO grid (600 iters x 256 rollouts) | 18 | ~40–100 |
-| 05 eval | 1 | ~10 |
-| **Total** | | **~65–125** |
-
-The remainder covers reruns and a longer GRPO run (`ITERS=2000`) of the best config.
+Measured GPU-hours per run are in `RL_LOG.md`.
 
 ## Local tests
 
