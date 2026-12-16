@@ -94,10 +94,15 @@ test captions, but skipped it silently because the list was not there. No evalua
 - `runs/dpo_data` was sampled from the old train split: filter it against the new one before building pairs.
 - The comparison in `RL_NEXT.md` is not like for like: DPO saw 6,400 rollouts and 98 updates, Dr. GRPO ran 300 iterations,
   GRPO 64,000 rollouts and 500 iterations. Phase 1 should match the budgets.
+- The caption-retrieval check uses the same CLAP model that conditions the policy. It is independent of the reward, but not
+  of the model. LAION-CLAP on rendered audio, already planned, is the stronger check.
 - The learning rate was picked by looking at the first 128 test captions. Report the other 384 separately as well.
 
 **Code.** The end-to-end test failed on the Mac because its fake model sits on the CPU while the script picked the Mac's
 GPU; the test now pins the CPU.
+
+**Check on the cluster.** CPU job 80567 (`00b_prep`, no GPU): the model loads, the split sizes match the Mac's, 51 tests
+pass.
 
 **Cluster note.** Jupyter sessions are cancelled by the system after 31 to 41 minutes in 40 of 42 cases, whatever time was
 requested. Batch jobs are not affected.
