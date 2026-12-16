@@ -13,6 +13,7 @@ caption's key and instruments, and compares against best-of-N.
 | `src/rl_common.py` | MidiCaps prompts + targets, parallel reward pool, best-of-N estimator, reward modes |
 | `src/rl_generate.py` | Sample N per prompt, score, save; = evaluation, best-of-N baseline, DPO data |
 | `src/rl_dpo.py` | DPO / IPO / R-DPO on verifier-ranked pairs |
+| `src/transpose.py` | Moves saved samples into the key of their caption and scores them again: correct examples in every key, for cloning and DPO |
 | `src/rl_bc.py` | Filtered behaviour cloning: supervised training on the best base sample per caption, from the same data as DPO |
 | `src/rl_grpo.py` | GRPO (+ Dr. GRPO / DAPO variants, KL, reward-hacking ablation) |
 | `src/rl_report.py` | One results table (mean ± sd over seeds) + training curves |
@@ -29,8 +30,8 @@ caption's key and instruments, and compares against best-of-N.
 | `src/probe_key.py` | Where on its way into our model a caption loses its key: small classifiers at each stage, CPU only |
 | `src/near_copies.py` | Near-copies of the same song in MidiCaps, so that versions of training songs do not stay in the test set |
 | `src/bench_rl.py` | Seconds per part of a GRPO iteration, and sampler/trainer agreement on the GPU |
-| `slurm/rl/` | Setup, one job per stage, and `pack.slurm`, which runs a list of commands side by side on one GPU |
-| `tests/` | 102 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
+| `slurm/rl/` | Setup, one job per stage, `pack.slurm`, which runs a list of commands side by side on one GPU, and `cpu.slurm` for one command on a CPU node |
+| `tests/` | 107 tests: verifier, log-prob exactness, GRPO raises a toy reward, scoring code, end-to-end script runs |
 
 ## Design decisions worth knowing
 
