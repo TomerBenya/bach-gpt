@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -110,3 +111,28 @@ def test_provisional_then_final_then_frozen(source, tmp_path, monkeypatch, capsy
     assert "PROVISIONAL" not in capsys.readouterr().out
     with pytest.raises(SystemExit):                     # final splits are frozen
         make("--base-list", str(lst))
+
+
+def test_near_copies_of_base_files_count_as_leaked(source, tmp_path, monkeypatch, capsys):
+    usable_train, usable_test = C.usable_prompts(source)
+    original = M.original_test_prompts(usable_test)
+    ids = [M.file_id(p.location) for p in usable_train + usable_test]
+    cluster, copies = np.arange(len(ids)), np.zeros(len(ids), int)
+    at = {i: k for k, i in enumerate(ids)}
+    seen, twin = M.file_id(usable_train[0].location), M.file_id(original[3].location)
+    cluster[at[twin]] = cluster[at[seen]]                                   # a test piece is a version of a seen file
+    copies[[at[twin], at[seen]]] = 1
+    drums = M.file_id(usable_train[1].location)                              # a seen piece without melody must not
+    cluster[[at[drums], at[M.file_id(original[5].location)]]] = -1          # count as a version of all others like it
+    np.savez(tmp_path / "c.npz", ids=np.array(ids), cluster=cluster, copies=copies)
+    (tmp_path / "base.txt").write_text(f"{seen}.mid\n{drums}.mid\n")
+    out = tmp_path / "s"
+    monkeypatch.setattr(sys, "argv", ["make_splits", "--prompts", source, "--out", str(out),
+                                      "--base-list", str(tmp_path / "base.txt"), "--copies", str(tmp_path / "c.npz")])
+    M.main()
+    assert (out / "test_leaked.txt").read_text().split() == [original[3].location]
+    assert "0 in the base list, 1 near-copies" in capsys.readouterr().out
+    alone = (out / "test_no_copies.txt").read_text().split()
+    test = (out / "test.txt").read_text().split()
+    assert set(alone) == set(test) and original[3].location not in test
+    assert {seen, drums}.isdisjoint(M.file_id(l) for l in (out / "dev.txt").read_text().split())

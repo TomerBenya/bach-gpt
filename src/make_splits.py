@@ -7,15 +7,17 @@ were trained on (rebuild_base_list.py): a plain list of file names, one per line
 captions jsonl. Files are matched by name, which in LMD is the MD5 of the content, so
 the folder they sat in does not matter.
 
+LMD holds many versions of the same song under different names. With --copies
+(near_copies.py) a piece also counts as seen if it is a near-copy of a file in --base-list.
+
 test.txt : the 512 captions every run before 2026-12-16 was evaluated on, minus the
-           files in --base-list. Leaked files are dropped, never replaced: a redraw
+           pieces the base model has seen. They are dropped, never replaced: a redraw
            would bring in captions that earlier RL runs trained on.
+test_leaked.txt : the dropped ones.
+test_no_copies.txt : the test captions whose piece has no near-copy anywhere in MidiCaps.
+           No system can have trained on a version of these pieces, whatever files it used.
 dev.txt  : 256 rows outside MidiCaps' official test set that the base model never saw
            and whose caption text does not also appear in the test captions.
-
-test_no_copies.txt : the test captions whose piece has no near-copy anywhere in MidiCaps
-           (near_copies.py). LMD holds many versions of the same song under different names.
-           No system can have trained on a version of these pieces, whatever files it used.
 
 The results are committed and frozen: an existing split is only overwritten with
 --force, or when it is marked PROVISIONAL (built with --no-base-list).
@@ -27,6 +29,8 @@ import argparse
 import json
 import random
 from pathlib import Path
+
+import numpy as np
 
 import rl_common as C
 
@@ -50,6 +54,14 @@ def base_file_ids(path: str) -> set:
             elif line:
                 ids.add(file_id(line))
     return ids
+
+
+def with_near_copies(ids: set, copies: str) -> set:
+    """ids plus every file that is a near-copy of one of them (same cluster in near_copies.py)."""
+    c = np.load(copies)
+    cluster = {i: k for i, k in zip(c["ids"].tolist(), c["cluster"].tolist()) if k >= 0}    # -1: no melody to compare
+    seen = {cluster[i] for i in ids if i in cluster}
+    return ids | {i for i, k in cluster.items() if k in seen}
 
 
 def original_test_prompts(usable_test):
@@ -84,7 +96,7 @@ def main():
     g.add_argument("--base-list", help="files the base model was trained on (captions jsonl or plain list)")
     g.add_argument("--no-base-list", action="store_true",
                    help="the list is not available yet: build splits marked PROVISIONAL")
-    p.add_argument("--copies", help="near_copies.py output; also writes test_no_copies.txt")
+    p.add_argument("--copies", help="near_copies.py output: near-copies of base-model files count as seen too")
     p.add_argument("--out", type=Path, default=C.SPLITS_DIR)
     p.add_argument("--force", action="store_true")
     a = p.parse_args()
@@ -98,12 +110,14 @@ def main():
         print(f"base-model files: {len(base)}, of which {len(base & known)} are usable MidiCaps rows")
         if len(base & known) < 0.5 * len(base):
             raise SystemExit("most names in --base-list are not MidiCaps files: wrong list?")
-    test, dev, leaked = build(a.prompts, base)
+    seen = with_near_copies(base, a.copies) if a.copies else base
+    test, dev, leaked = build(a.prompts, seen)
     a.out.mkdir(parents=True, exist_ok=True)
     for name, rows in (("test", test), ("dev", dev), ("test_leaked", leaked)):
         (a.out / f"{name}.txt").write_text("".join(q.location + "\n" for q in rows))
     if a.copies:
-        import numpy as np
+        direct = sum(file_id(q.location) in base for q in leaked)
+        print(f"leaked test files: {direct} in the base list, {len(leaked) - direct} near-copies of a file in it")
         c = np.load(a.copies)
         single = set(c["ids"][c["copies"] == 0])
         alone = [q for q in test if file_id(q.location) in single]
