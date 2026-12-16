@@ -151,6 +151,9 @@ made the CPU wait for the GPU, an attention cache that was copied at every step,
   different names: 41.9% of its files have a near-copy (`near_copies.py`: at least half of the 12-note melody fragments in
   common). 45 of our 512 test pieces are near-copies of a training file. They are dropped, which leaves **467 test captions**
   (`splits/test.txt`; the dropped ones are in `splits/test_leaked.txt`). 20 of the 256 dev captions were replaced.
+- Independent check with the loss test, which knows nothing about names or near-copies (pieces with 3 or more windows): it
+  judges 94% of the files on the recovered list as seen, 71% of the dropped test pieces, **0.5% of the 467 kept ones** and
+  0.9% of dev.
 - The splits are now final (`splits/PROVISIONAL` is gone) and the list is in the repo (`splits/base_files_10k.txt`).
 - December results without those captions: GRPO 0.751 and 0.731 (before: 0.749 and 0.733), base 0.288 (0.288). No
   conclusion changes.
