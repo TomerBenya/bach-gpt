@@ -129,6 +129,19 @@ def load_prompts(source: str = "amaai-lab/MidiCaps", split: str = "train",
     return [by_loc[l] for l in held[split]]
 
 
+def keep_train_prompts(data: Dict, source: str) -> Dict:
+    """Drop the records of saved samples whose caption is not in the current train split.
+
+    Sample files made before the splits were frozen also contain official test rows and
+    captions that are now in dev; training on those would leak."""
+    ok = {p.location for p in load_prompts(source, "train")}
+    bad = {i for i, pr in enumerate(data["prompts"]) if pr[2] not in ok}
+    kept = [r for r in data["records"] if r["prompt"] not in bad]
+    print(f"[data] {len(data['prompts']) - len(bad)} of {len(data['prompts'])} captions are in the train split; "
+          f"{len(kept)} of {len(data['records'])} samples kept", flush=True)
+    return dict(data, records=kept)
+
+
 # --- Rewards -------------------------------------------------------------------
 
 def _score_one(args):
@@ -200,6 +213,23 @@ def best_of_n(rewards_per_prompt: List[List[float]], ns=(1, 2, 4, 8, 16)) -> Dic
         if vals:
             out[f"best_of_{n}"] = float(np.mean(vals))
     return out
+
+
+def make_quick_eval(a, comp, policy, device, log, n_prompts: int = 64, n: int = 4):
+    """In-training evaluation of the offline methods: the first 64 dev captions x 4 samples."""
+    import rl_policy as P
+    prompts = load_prompts(a.prompts, "dev")[:n_prompts]
+    pool = RewardPool(a.reward_workers)
+    caps = [pr.caption for pr in prompts for _ in range(n)]
+    tg = [pr.target for pr in prompts for _ in range(n)]
+
+    def quick_eval(step):
+        ro = P.sample(policy, comp.prefix(caps, device), a.max_steps)
+        log.log(step=step, **summarize(pool(ro.step_lists(), tg), "eval_"),
+                eval_length=float(ro.lengths.float().mean()))
+
+    quick_eval.close = pool.close
+    return quick_eval
 
 
 # --- Logging / misc --------------------------------------------------------------

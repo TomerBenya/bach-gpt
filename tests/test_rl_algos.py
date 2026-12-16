@@ -129,3 +129,25 @@ def test_grpo_can_learn_through_the_prefix_alone():
                       ref_prefix=pre, params=list(proj.parameters()))
     after = avg()
     assert after > before + 0.01, (before, after)
+
+
+def _records(rewards_by_prompt):
+    return [{"prompt": i, "sample": j, "steps": [[1] * 7] * (j + 1), "scores": {"reward": r, "valid": float(r > 0)}}
+            for i, rs in enumerate(rewards_by_prompt) for j, r in enumerate(rs)]
+
+
+def test_filtered_bc_keeps_the_best_valid_sample_per_caption():
+    import rl_bc
+    data = {"prompts": [("a", None, "la"), ("b", None, "lb"), ("c", None, "lc")],
+            "records": _records([[0.2, 0.9, 0.6], [0.0, 0.3, 0.1], [0.5, 0.0, 1.0]])}
+    best = rl_bc.select_best(data, top=1, min_reward=0.5)
+    assert [(c, len(s), r) for c, s, r in best] == [("a", 2, 0.9), ("c", 3, 1.0)]     # "b" has nothing good enough
+    assert len(rl_bc.select_best(data, top=2, min_reward=0.5)) == 4
+
+
+def test_saved_samples_outside_the_train_split_are_dropped(monkeypatch):
+    import rewards as R
+    monkeypatch.setattr(C, "load_prompts", lambda src, split: [C.Prompt("a", R.Target(0, False), "la")])
+    data = {"prompts": [("a", None, "la"), ("b", None, "lb")], "records": _records([[0.1, 0.9], [0.2, 0.8]])}
+    kept = C.keep_train_prompts(data, "x")
+    assert {r["prompt"] for r in kept["records"]} == {0} and len(data["records"]) == 4

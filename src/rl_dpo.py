@@ -72,20 +72,12 @@ def main():
     out = Path(a.out)
     log = C.JsonlLogger(out / "log.jsonl")
     comp = P.load_components(a.gpt_ckpt, a.clap_ckpt, a.prefix_ckpt, dev)
-    pairs = build_pairs(torch.load(a.data, weights_only=False), a.min_margin)
+    pairs = build_pairs(C.keep_train_prompts(torch.load(a.data, weights_only=False), a.prompts), a.min_margin)
     print(f"[dpo] {len(pairs)} pairs (min_margin={a.min_margin})")
     policy = comp.fresh_policy().eval()          # eval(): no dropout, exact log-ratios
     ref = comp.base_gpt
     opt = torch.optim.AdamW(policy.parameters(), lr=a.lr, weight_decay=0.0)
-    eval_prompts = C.load_prompts(a.prompts, "dev")[:64]
-    pool = C.RewardPool(a.reward_workers)
-
-    def quick_eval(step):
-        caps = [pr.caption for pr in eval_prompts for _ in range(4)]
-        tg = [pr.target for pr in eval_prompts for _ in range(4)]
-        ro = P.sample(policy, comp.prefix(caps, dev), a.max_steps)
-        log.log(step=step, **C.summarize(pool(ro.step_lists(), tg), "eval_"),
-                eval_length=float(ro.lengths.float().mean()))
+    quick_eval = C.make_quick_eval(a, comp, policy, dev, log)
 
     step = 0
     quick_eval(step)
@@ -123,11 +115,9 @@ def main():
                         chosen_len=float(lens[:n].mean()), rejected_len=float(lens[n:].mean()))
             if step % a.eval_every == 0:
                 quick_eval(step)
-        torch.save({"policy_state_dict": policy.state_dict(), "args": vars(a), "step": step},
-                   out / f"policy_epoch{epoch}.pt")
     quick_eval(step)
     torch.save({"policy_state_dict": policy.state_dict(), "args": vars(a), "step": step}, out / "policy_final.pt")
-    pool.close()
+    quick_eval.close()
 
 
 if __name__ == "__main__":

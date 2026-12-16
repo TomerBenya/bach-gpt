@@ -12,7 +12,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import rewards as R  # noqa: E402
 import rl_common as C  # noqa: E402
-import rl_dpo, rl_generate, rl_grpo  # noqa: E402,E401
+import rl_bc, rl_dpo, rl_generate, rl_grpo  # noqa: E402,E401
 import rl_policy as P  # noqa: E402
 from test_rl_policy import tiny  # noqa: E402
 
@@ -103,6 +103,13 @@ def test_generate_dpo_grpo_end_to_end(monkeypatch, tmp_path):
         assert (out / "policy_final.pt").exists()
         lines = (out / "log.jsonl").read_text().strip().splitlines()
         assert any("loss" in json.loads(l) for l in lines)
+
+    out = tmp_path / "bc"
+    run(monkeypatch, rl_bc, ["--data", str(gen / "samples.pt"), "--batch", "4", "--epochs", "2", "--log-every", "1",
+                             "--lr", "1e-3", "--max-steps", "40", "--out", str(out)])
+    losses = [json.loads(l)["loss"] for l in (out / "log.jsonl").read_text().splitlines() if "loss" in json.loads(l)]
+    assert (out / "policy_final.pt").exists() and len(losses) == 16        # 32 captions / 4 per batch x 2 epochs
+    assert sum(losses[-4:]) < sum(losses[:4])                             # the likelihood of the chosen samples rises
 
     out = tmp_path / "grpo"
     run(monkeypatch, rl_grpo, ["--iters", "3", "--prompts-per-iter", "4", "--group", "4", "--max-steps", "40",
