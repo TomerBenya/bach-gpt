@@ -13,7 +13,7 @@ line() { echo "$1 python3 src/$2 $C --out runs/$1 && python3 src/rl_generate.py 
   echo "p2_base_dev python3 src/rl_generate.py $C $DEV --out runs/p2_base_dev"
   for s in 0 1 2; do echo "p2_old_grpo_s$s python3 src/rl_generate.py $C $DEV --policy-ckpt runs/p1_grpo_s$s/policy_final.pt --out runs/p2_old_grpo_dev_s$s"; done
   for s in 0 1 2; do line p2_grpo_s$s "$GRPO --seed $s"; done
-  echo "p2_data python3 src/rl_generate.py $C --split train --n-prompts 10000 --n 8 --batch 512 --save-midi 0 --seed 1 --out runs/p2_data"
+  echo "p2_data python3 src/rl_generate.py $C --split train --n-prompts 10000 --n 8 --batch 384 --save-midi 0 --seed 1 --out runs/p2_data"
 } > p2_start.txt
 
 # 1. One change at a time, 2 seeds each, same number of samples as p2_grpo

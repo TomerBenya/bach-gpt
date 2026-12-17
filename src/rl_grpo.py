@@ -189,14 +189,7 @@ def main():
     pool = C.RewardPool(a.reward_workers)
 
     def quick_eval(it):
-        caps = [pr.caption for pr in eval_prompts for _ in range(4)]
-        tg = [pr.target for pr in eval_prompts for _ in range(4)]
-        with torch.no_grad():
-            pre = proj(comp.text_emb(caps, dev))
-        ro = P.sample(policy, pre, a.max_steps)
-        scores = pool(ro.step_lists(), tg)
-        log.log(iter=it, **C.summarize(scores, "eval_"), **C.key_by_mode(scores, tg, "eval_"),
-                eval_length=float(ro.lengths.float().mean()))
+        log.log(iter=it, **C.dev_scores(policy, lambda caps: proj(comp.text_emb(caps, dev)), eval_prompts, pool, a.max_steps))
 
     def save(name, it):
         ck = {"policy_state_dict": policy.state_dict(), "args": vars(a), "iter": it}

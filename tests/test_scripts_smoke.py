@@ -228,3 +228,15 @@ def test_grpo_continues_where_it_was_cut_off(monkeypatch, tmp_path):
     before = (tmp_path / "cut" / "log.jsonl").read_text()
     run(monkeypatch, rl_grpo, args + ["--out", str(tmp_path / "cut")])           # a finished run does nothing
     assert (tmp_path / "cut" / "log.jsonl").read_text() == before
+
+
+def test_dev_scores_cover_every_caption_in_portions():
+    comp, seen = FakeComponents(), []
+
+    def prefix_of(caps):
+        seen.append(caps)
+        return comp.prefix(caps, "cpu")
+    torch.manual_seed(0)
+    out = C.dev_scores(comp.base_gpt, prefix_of, PROMPTS[:8], _RandomPool(), 24, n=2, at_once=3)
+    assert [len(c) for c in seen] == [6, 6, 4] and [c for part in seen for c in part] == [q.caption for q in PROMPTS[:8] for _ in range(2)]
+    assert {"eval_reward", "eval_key_major", "eval_key_minor", "eval_length"} <= set(out) and 0 < out["eval_length"] <= 24

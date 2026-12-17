@@ -258,19 +258,27 @@ def key_by_mode(scores: Sequence[Dict], targets: Sequence[R.Target], prefix: str
     return out
 
 
-def make_quick_eval(a, comp, policy, device, log, n: int = 4):
-    """In-training evaluation of the offline methods: the first --eval-captions dev captions x 4 samples."""
+def dev_scores(policy, prefix_of, prompts: Sequence[Prompt], pool, max_steps: int, n: int = 4, at_once: int = 64) -> Dict[str, float]:
+    """Evaluation during training: n samples per caption, `at_once` captions at a time so that it fits next to other runs."""
     import rl_policy as P
+    scores, targets, lengths = [], [], []
+    for s in range(0, len(prompts), at_once):
+        part = [q for q in prompts[s:s + at_once] for _ in range(n)]
+        with torch.no_grad():
+            ro = P.sample(policy, prefix_of([q.caption for q in part]), max_steps)
+        targets += [q.target for q in part]
+        scores += pool(ro.step_lists(), [q.target for q in part])
+        lengths += ro.lengths.tolist()
+    return dict(summarize(scores, "eval_"), **key_by_mode(scores, targets, "eval_"), eval_length=sum(lengths) / len(lengths))
+
+
+def make_quick_eval(a, comp, policy, device, log):
+    """In-training evaluation of the offline methods: the first --eval-captions dev captions x 4 samples."""
     prompts = load_prompts(a.prompts, "dev")[:a.eval_captions]
     pool = RewardPool(a.reward_workers)
-    caps = [pr.caption for pr in prompts for _ in range(n)]
-    tg = [pr.target for pr in prompts for _ in range(n)]
 
     def quick_eval(step):
-        ro = P.sample(policy, comp.prefix(caps, device), a.max_steps)
-        scores = pool(ro.step_lists(), tg)
-        log.log(step=step, **summarize(scores, "eval_"), **key_by_mode(scores, tg, "eval_"),
-                eval_length=float(ro.lengths.float().mean()))
+        log.log(step=step, **dev_scores(policy, lambda caps: comp.prefix(caps, device), prompts, pool, a.max_steps))
 
     quick_eval.close = pool.close
     return quick_eval
