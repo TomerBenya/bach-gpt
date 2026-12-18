@@ -20,6 +20,7 @@ Options map onto the class readings:
   --hard 1                captions in keys the policy still misses come more often
   --reward-mode exact_key no half credit for the right tonic in the wrong mode
   --lr-end 0.1            the learning rate falls linearly to this share of --lr
+  --epochs 2              use the pieces of an iteration for two passes of updates
 
 A run that was cut short continues from <out>/state.pt when it is started again.
 """
@@ -137,6 +138,7 @@ def main():
     p.add_argument("--adv-norm", choices=["std", "none"], default="std")
     p.add_argument("--agg", choices=["token", "seq"], default="token")
     p.add_argument("--minibatches", type=int, default=2)
+    p.add_argument("--epochs", type=int, default=1, help="passes over the pieces of one iteration (each makes --minibatches updates)")
     p.add_argument("--drop-flat-groups", action="store_true")
     p.add_argument("--reward-mode", choices=C.REWARD_MODES, default="full",
                    help="no_gate = remove the validity gate (reward-hacking ablation)")
@@ -185,7 +187,7 @@ def main():
     opt = torch.optim.AdamW(groups, weight_decay=0.0)
     start_lr = [g["lr"] for g in opt.param_groups]
     cfg = GRPOConfig(clip_low=a.clip, clip_high=a.clip_high or a.clip, kl_beta=a.kl_beta,
-                     agg=a.agg, minibatches=a.minibatches)
+                     agg=a.agg, minibatches=a.minibatches, epochs=a.epochs)
     pool = C.RewardPool(a.reward_workers)
 
     def quick_eval(it):

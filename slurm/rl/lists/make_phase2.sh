@@ -32,4 +32,24 @@ line() { echo "$1 python3 src/$2 $C --out runs/$1 && python3 src/rl_generate.py 
   done; done
   line p2_clone_plain "rl_bc.py --data runs/p2_data/samples.pt --min-reward 0.75 --lr 3e-5 --epochs 3 --eval-captions 256 --seed 0"   # without moving
 } > p2_clone.txt
+
+# 3. GRPO's own settings, which were never tuned on the cluster. One seed, same number of pieces as p2_grpo_s0 (the reference).
+T="rl_grpo.py --iters 500 --eval-every 100 --eval-captions 256 --save-every 1000 --seed 0"
+B="--prompts-per-iter 16 --group 8"
+{
+  line p2_t_lr2e-5       "$T $B --lr 2e-5"
+  line p2_t_lr4e-5       "$T $B --lr 4e-5"
+  line p2_t_lr8e-5       "$T $B --lr 8e-5"
+  line p2_t_kl01         "$T $B --lr 1e-5 --kl-beta 0.01"
+  line p2_t_lr2e-5_decay "$T $B --lr 2e-5 --lr-end 0.1"
+  line p2_t_lr4e-5_decay "$T $B --lr 4e-5 --lr-end 0.1"
+} > p2_tune_a.txt
+{
+  line p2_t_lr1e-5_e2    "$T $B --lr 1e-5 --epochs 2"            # passes over the pieces of an iteration
+  line p2_t_lr2e-5_e2    "$T $B --lr 2e-5 --epochs 2"
+  line p2_t_lr2e-5_e4    "$T $B --lr 2e-5 --epochs 4"
+  line p2_t_lr4e-5_e2    "$T $B --lr 4e-5 --epochs 2"
+  line p2_t_g16          "$T --prompts-per-iter 8 --group 16 --lr 1e-5"     # fewer captions, larger groups
+  line p2_t_g4           "$T --prompts-per-iter 32 --group 4 --lr 1e-5"     # more captions, smaller groups
+} > p2_tune_b.txt
 wc -l p2_*.txt

@@ -196,3 +196,24 @@ def test_small_backward_passes_give_the_same_update():
         out.append(torch.cat([q.detach().flatten() for q in g.parameters()]))
     assert not torch.equal(out[0], torch.cat([q.detach().flatten() for q in tiny().parameters()]))
     assert torch.allclose(out[0], out[1], atol=1e-6)
+
+
+def test_more_passes_make_more_updates_on_the_same_pieces():
+    g = tiny()
+    for q in g.parameters():
+        q.requires_grad_(True)
+    ref = copy.deepcopy(g)
+    torch.manual_seed(1)
+    pre = prefix(16)
+    ro = P.sample(g, pre, 24)
+    opt = torch.optim.SGD(g.parameters(), lr=0.5)
+    steps, real = [], opt.step
+
+    def counted(*a, **k):
+        steps.append(1)
+        return real(*a, **k)
+    opt.step = counted
+    st = G.grpo_update(g, ref, opt, pre, ro, torch.linspace(-1, 1, 16), G.GRPOConfig(minibatches=2, epochs=3))
+    assert len(steps) == 6
+    assert st["logp_gap"] < 1e-5            # measured before the first update
+    assert st["ratio_max"] > 1.0            # later passes see a policy that has moved away from the sampling one
