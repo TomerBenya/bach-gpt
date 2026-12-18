@@ -577,3 +577,63 @@ runs peak at 39.5 GB on the 40 GB card.
 **GPU-hours of the test:** benchmark 0.16 (81313), learning rate 0.84 (81337), final runs 3.53 (81577): **4.53 of the 5 allowed**.
 Total since the start: 21.4 of 300.
 
+## 2026-12-18: Phase 2, first steps
+
+**Decision by Tomer:** start Phase 2. Everything from here on uses the corrected sampler. Numbers are on **dev**: the first 256 dev
+captions x 16 pieces, temperature 1. The test captions stay closed until the final runs.
+
+**New reference points and the two changes for the weak keys** (jobs 83538 and 83539, 2.68 GPU-h; GRPO as in Phase 1: lr 1e-5,
+16 captions x 8 pieces, 500 iterations; ± is the standard deviation over seeds).
+
+| Run | Seeds | Reward | Exact key | Major captions | Minor captions | Instruments | Valid | Entropy | KL per piece |
+|---|---|---|---|---|---|---|---|---|---|
+| Base model | 1 | 0.325 | 16.7% | 18.1% | 13.8% | 0.560 | 79.0% | 2.98 | 0 |
+| Phase 1's GRPO policies, sampled with the fix | 3 | 0.746 ± 0.019 | 65.6 ± 3.3% | 74.3% | 46.0% | 0.767 | 99.2% | 2.79 | 53 |
+| GRPO trained with the fix (`p2_grpo`) | 3 | **0.756 ± 0.006** | 67.8 ± 0.9% | 76.0 ± 1.0% | 49.6 ± 2.6% | 0.772 | 99.5% | 2.88 | 52 |
+| + captions in missed keys more often (`--hard 1`) | 2 | 0.758 ± 0.004 | 69.3 ± 0.4% | 76.6% | 52.8% | 0.758 | 99.5% | 2.86 | 55 |
+| + no half credit for the wrong mode (`exact_key`) | 2 | 0.747 ± 0.016 | 67.5 ± 2.7% | 76.4% | 47.5% | 0.769 | 98.9% | 2.88 | 49 |
+| + both | 2 | 0.741 ± 0.004 | 67.0 ± 0.3% | 73.2% | 52.9% | 0.763 | 98.9% | 2.85 | 51 |
+
+- **The sampler fix costs nothing and gains nothing in reward.** Policies trained with the old sampler work with the new one, and
+  training with it gives the same level. `p2_grpo` is the reference for the rest of the phase.
+- **Neither change helps (negative result).** With `--hard 1` half of the training captions are minor instead of a third, and minor
+  captions gain 3 points, about one standard deviation of the reference seeds, while the instruments lose 0.014. Removing the half
+  credit changes nothing. So the two explanations from 16 Dec are wrong: the minor keys are not held back by too few captions or
+  by the half credit.
+
+**Where the trained policy loses reward** (`p2_grpo` seed 0, 4,096 dev pieces, CPU job 83652). Of the 0.24 missing to a reward of 1,
+0.120 is lost on the key, 0.119 on the instruments and 0.002 on invalid pieces.
+
+| Detected key | Right | Same tonic, other mode | Relative key | A fifth away | Other |
+|---|---|---|---|---|---|
+| Major captions | 75.9% | 5.5% | 2.3% | 12.6% | 3.7% |
+| Minor captions | 52.5% | **26.5%** | 3.6% | 6.6% | 10.9% |
+
+- For a minor caption the policy finds the tonic in 79% of the pieces and then plays major on it in a third of those.
+- Instruments: precision 0.75, recall 0.84; 3.2 families asked for, 3.8 played. One family asked for: F1 0.93. Two or more: 0.68 to
+  0.76. Extra families are mostly drums (0.23 per piece), bass (0.19) and guitar (0.16). Rare families are missing when asked for:
+  synth effects in 96% of the pieces, synth lead 71%, ethnic 60%, pipe 47%; drums in 26%.
+- **How much of the instruments is in the caption at all** (`probe_key.py`, CPU job 83655): a small classifier that reads the
+  instrument families from the 8 conditioning tokens reaches F1 0.92 (precision 0.92, recall 0.95) on 5,000 other training
+  captions, scored as the reward scores a piece. From the sentence embedding it is 0.93. So the instrument half of the reward has a
+  ceiling near 0.92, the policy is at 0.77, and the reward as a whole cannot go much above 0.95.
+
+**Cloning on transposed pieces (negative result).** New base samples, 10,000 training captions x 8 (`p2_data`, part of job 83538):
+reward 0.330, valid 80.8%. `transpose.py` (CPU job 83540): 53.9% of the pieces have the right mode and are moved into the caption's
+key; after moving, the exact key is 100%, which confirms the sampler fix. 98% of the captions get at least one such piece. The best of
+8 goes from 0.725 to 0.862 for major and from 0.670 to 0.816 for minor captions. Cloning (job 83541, 0.34 GPU-h, 3 epochs, pieces
+with reward of at least 0.75):
+
+| Training pieces | lr | Reward | Exact key | Instruments | Valid |
+|---|---|---|---|---|---|
+| as sampled, best per caption | 3e-5 | 0.418 | 24.2% | 0.610 | 88.8% |
+| transposed, best per caption (8,974 pieces, mean reward 0.881) | 3e-5 | 0.412 | 21.3% | 0.637 | 87.5% |
+| transposed, best per caption | 1e-4 | 0.455 | 23.9% | 0.644 | 93.5% |
+| transposed, best 4 per caption (22,273 pieces) | 3e-5 | 0.419 | 23.0% | 0.599 | 91.7% |
+| transposed, best 4 per caption | 1e-4 | 0.428 | 23.9% | 0.593 | 92.8% |
+
+- Every training piece is in its caption's key, and the cloned policy still plays the right key in only 21 to 24%, no more than
+  after cloning pieces as sampled. A likelihood loss spreads over 360 steps x 7 fields, and the key is a small part of it; 9,000
+  to 22,000 pieces do not teach it. GRPO reaches 68% from 64,000 pieces that it only scores.
+- Transposition stays useful as a cheap way to make correct examples; cloning is not the way to use them.
+
