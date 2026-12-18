@@ -52,4 +52,21 @@ B="--prompts-per-iter 16 --group 8"
   line p2_t_g16          "$T --prompts-per-iter 8 --group 16 --lr 1e-5"     # fewer captions, larger groups
   line p2_t_g4           "$T --prompts-per-iter 32 --group 4 --lr 1e-5"     # more captions, smaller groups
 } > p2_tune_b.txt
+
+# 4. Plan items with the reference settings (lr 1e-5, 16 x 8, 500 iterations), so that p2_grpo_s0..2 is the comparison.
+#    a) projector trained along with the policy
+#    b) one round of expert iteration: samples of a trained policy, its best pieces cloned back into it
+{
+  echo "p2_ei_data python3 src/rl_generate.py $C --split train --n-prompts 10000 --n 8 --batch 256 --save-midi 0 --seed 2 --policy-ckpt runs/p2_grpo_s0/policy_final.pt --out runs/p2_ei_data"
+  for s in 0 1; do line p2_prefix_plr1e-5_s$s "$GRPO --train-prefix --prefix-lr 1e-5 --seed $s"; done
+  line p2_prefix_plr3e-5_s0 "$GRPO --train-prefix --prefix-lr 3e-5 --seed 0"
+} > p2_more.txt
+# after: sbatch cpu.slurm python3 src/transpose.py --data runs/p2_ei_data/samples.pt --out runs/p2_ei_data_inkey
+EI="--init-ckpt runs/p2_grpo_s0/policy_final.pt --min-reward 0.9 --top 1 --epochs 2 --eval-captions 256 --seed 0"
+{
+  for lr in 1e-5 3e-5; do
+    line p2_ei_plain_lr$lr "rl_bc.py --data runs/p2_ei_data/samples.pt $EI --lr $lr"
+    line p2_ei_inkey_lr$lr "rl_bc.py --data runs/p2_ei_data_inkey/samples.pt $EI --lr $lr"
+  done
+} > p2_ei_clone.txt
 wc -l p2_*.txt
