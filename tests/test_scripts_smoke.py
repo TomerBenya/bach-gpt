@@ -123,6 +123,15 @@ def test_generate_dpo_grpo_end_to_end(monkeypatch, tmp_path):
     assert "kl_to_base" in json.loads((ev / "summary.json").read_text())
     assert "prefix_state_dict" not in torch.load(out / "policy_final.pt", weights_only=True)
 
+    # Cloning can start from a trained policy (expert iteration); with no epochs it hands the same weights back.
+    again = tmp_path / "bc_from_grpo"
+    run(monkeypatch, rl_bc, ["--data", str(gen / "samples.pt"), "--batch", "4", "--epochs", "0", "--max-steps", "40",
+                             "--init-ckpt", str(out / "policy_final.pt"), "--out", str(again)])
+    w0, w1 = (torch.load(d / "policy_final.pt", weights_only=True)["policy_state_dict"] for d in (out, again))
+    assert all(torch.equal(w0[k], w1[k]) for k in w0)
+    base = torch.load(tmp_path / "bc" / "policy_final.pt", weights_only=True)["policy_state_dict"]
+    assert not all(torch.equal(w0[k], base[k]) for k in w0)
+
     # Train the prefix projector too, continuing from the frozen-projector checkpoint.
     monkeypatch.setattr(C, "RewardPool", lambda workers=0: _RandomPool())
     pre = tmp_path / "grpo_prefix"

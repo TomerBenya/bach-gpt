@@ -5,6 +5,9 @@ TRAIN split), keep the highest-reward sample of each caption if it is valid and 
 least --min-reward, and maximise its likelihood. No negatives, no new rollouts.
 
   python src/rl_bc.py --data runs/dpo_data/samples.pt --lr 3e-5 --out runs/bc_s0
+
+With --init-ckpt the training starts from another policy instead of the base model. That is one round of expert iteration:
+sample from a trained policy (rl_generate.py --policy-ckpt), clone its best pieces into it, and continue with GRPO.
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ def main():
     p.add_argument("--epochs", type=int, default=3)
     p.add_argument("--eval-every", type=int, default=250)
     p.add_argument("--log-every", type=int, default=20)
+    p.add_argument("--init-ckpt", default=None, help="start from this policy instead of the base model")
     p.add_argument("--out", required=True)
     a = p.parse_args()
 
@@ -55,6 +59,7 @@ def main():
     best = select_best(data, a.top, a.min_reward)
     print(f"[bc] {len(best)} samples, mean reward {sum(b[2] for b in best) / max(1, len(best)):.3f}")
     policy = comp.fresh_policy().eval()          # eval(): no dropout, as in the other methods
+    prefix_trained = bool(a.init_ckpt) and P.load_policy_state(policy, a.init_ckpt, dev, comp.projector)
     opt = torch.optim.AdamW(policy.parameters(), lr=a.lr, weight_decay=0.0)
     quick_eval = C.make_quick_eval(a, comp, policy, dev, log)
 
@@ -77,7 +82,10 @@ def main():
             if step % a.eval_every == 0:
                 quick_eval(step)
     quick_eval(step)
-    torch.save({"policy_state_dict": policy.state_dict(), "args": vars(a), "step": step}, out / "policy_final.pt")
+    ck = {"policy_state_dict": policy.state_dict(), "args": vars(a), "step": step}
+    if prefix_trained:                           # the projector the starting policy was trained with stays with it
+        ck["prefix_state_dict"] = comp.projector.state_dict()
+    torch.save(ck, out / "policy_final.pt")
     quick_eval.close()
 
 
