@@ -69,4 +69,12 @@ EI="--init-ckpt runs/p2_grpo_s0/policy_final.pt --min-reward 0.9 --top 1 --epoch
     line p2_ei_inkey_lr$lr "rl_bc.py --data runs/p2_ei_data_inkey/samples.pt $EI --lr $lr"
   done
 } > p2_ei_clone.txt
+
+# 5. Final numbers on the test captions with the corrected sampler: base model and the reference GRPO (3 seeds).
+#    Scoring afterwards: AUDIO=1 INDEP=1 sbatch 13_score.slurm runs/eval_p2_...
+TEST="--split test --n 16 --batch 256 --save-midi 8"
+{
+  echo "eval_p2_base python3 src/rl_generate.py $C $TEST --out runs/eval_p2_base"
+  for s in 0 1 2; do echo "eval_p2_grpo_s$s python3 src/rl_generate.py $C $TEST --policy-ckpt runs/p2_grpo_s$s/policy_final.pt --out runs/eval_p2_grpo_s$s"; done
+} > p2_test.txt
 wc -l p2_*.txt

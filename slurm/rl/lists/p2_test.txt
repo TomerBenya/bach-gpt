@@ -1,0 +1,4 @@
+eval_p2_base python3 src/rl_generate.py --prompts $PROMPTS --reward-workers $W --split test --n 16 --batch 256 --save-midi 8 --out runs/eval_p2_base
+eval_p2_grpo_s0 python3 src/rl_generate.py --prompts $PROMPTS --reward-workers $W --split test --n 16 --batch 256 --save-midi 8 --policy-ckpt runs/p2_grpo_s0/policy_final.pt --out runs/eval_p2_grpo_s0
+eval_p2_grpo_s1 python3 src/rl_generate.py --prompts $PROMPTS --reward-workers $W --split test --n 16 --batch 256 --save-midi 8 --policy-ckpt runs/p2_grpo_s1/policy_final.pt --out runs/eval_p2_grpo_s1
+eval_p2_grpo_s2 python3 src/rl_generate.py --prompts $PROMPTS --reward-workers $W --split test --n 16 --batch 256 --save-midi 8 --policy-ckpt runs/p2_grpo_s2/policy_final.pt --out runs/eval_p2_grpo_s2
