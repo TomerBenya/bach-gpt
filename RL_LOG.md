@@ -506,3 +506,74 @@ the right mode becomes a correct example for its caption, also in keys the model
 DPO, 53% can be moved this way and 97% of the captions get at least one such piece. The share in the right key after moving was 76%
 instead of 100%, which is how the notes without a pitch were found. The file has to be made again from new samples.
 
+## 2026-12-18: Phase 4 test, results
+
+Job 81577 ran 3 h 32 min and ended by itself on 17 Dec, 01:46 UTC. The scoring jobs 81604 to 81607 (CPU) followed. The results were
+read a day later because the portal sign-in had expired; nothing was lost.
+
+**Test captions** (467 captions x 8 pieces, temperature 1, whole pieces of 2,000 tokens; 3 seeds, ± is the standard deviation over
+seeds; differences are paired by caption with 95% bootstrap intervals; the audio and key checks use 4 pieces per caption).
+
+| | Public Text2midi | Text2midi + GRPO | Difference | Our model + GRPO (Phase 1) |
+|---|---|---|---|---|
+| Reward | 0.506 | **0.666 ± 0.007** | +0.160 [+0.147, +0.173] | 0.731 ± 0.019 |
+| Exact key | 37.0% | 57.8 ± 0.8% | +20.8 [+18.5, +23.0] | 62.6 ± 2.4% |
+| Instruments (F1) | 0.627 | 0.702 ± 0.004 | +0.074 [+0.066, +0.082] | 0.763 ± 0.020 |
+| Valid | 95.3% | 99.7 ± 0.1% | +4.4 [+3.3, +5.6] | 98.9 ± 0.4% |
+| Pitch-class entropy (bits) | 2.70 | 2.68 ± 0.01 | -0.02 [-0.04, +0.00] | 2.88 ± 0.05 |
+| Key, music21 (CK) | 37.4% | 58.1 ± 1.4% | +20.7 [+18.0, +23.4] | 63.7 ± 1.7% |
+| Key, second detector | 35.9% | 53.6 ± 1.3% | +17.7 [+15.0, +20.3] | 48.4 ± 0.8% |
+| Text to audio (LAION-CLAP) | 0.353 | 0.395 ± 0.009 | +0.042 [+0.037, +0.046] | 0.345 ± 0.002 |
+| FAD-VGGish, whole piece / first 20 s | 0.448 / 0.278 | 0.593 ± 0.083 / 0.505 ± 0.043 | +0.145 / +0.227 (worse) | 1.531 / 1.222 |
+| FAD-CLAP | 0.051 | 0.059 ± 0.008 | +0.009 (worse) | 0.240 |
+| Tempo in the right bin (TB) | 62.1% | 50.1 ± 1.7% | **-12.0 [-14.0, -10.1]** | 39.9% |
+| Tempo within tolerance (TBT) | 88.1% | 81.5 ± 0.2% | -6.6 [-8.3, -4.9] | 66.8% |
+| Meter right | 94.1% | 89.4 ± 1.2% | -4.7 [-6.3, -3.1] | 81.6% |
+| KL to the public model, per piece | 0 | 199 ± 10 | | 59 |
+| Length | 40 s | 44 s | +3.6 [+2.6, +4.7] | 25 s |
+
+- **It works.** Our reward and the same GRPO code raise the reward of a public model nobody here trained by 0.16, with a spread of
+  0.007 over three seeds. Both key detectors that the reward never saw confirm the gain in the key, and the text-to-audio score
+  rises too. Against the public model at temperature 0.9 the gain is +0.164 on all captions, +0.160 [+0.145, +0.176] on the 351
+  untouched captions and +0.169 [+0.150, +0.188] on the 290 without near-copies.
+- **It is not free.** The reward does not look at tempo or meter, and both get worse: 12 points fewer pieces in the right tempo
+  bin, 5 points fewer in the right meter. FAD rises as well, most in the first 20 seconds. By our own rule (the independent
+  checks must not get worse) this run does not count as plainly better than the public model. The public model at temperature
+  0.9 (Phase 1's setting) is no better than at 1.0 on reward and key, so the choice of temperature does not change this.
+- **Against sampling more.** The expected reward of the best of n pieces of the public model is 0.632 (n = 2), 0.696 (3), 0.735 (4)
+  and 0.809 (8). One piece of the trained model (0.666) is worth between two and three of the public one, without the verifier at
+  generation time. The best of 8 of the trained model is 0.852.
+- **Minor keys are the weak spot here too.** Exact key on major captions 45 to 66%, on minor captions 23 to 43%. Our own model:
+  75% and 42%.
+- **Against our own model after GRPO.** Ours has the higher reward (0.731) and CK (63.7). Text2midi + GRPO is ahead on everything
+  that listens: second key detector 53.6 against 48.4, CLAP 0.395 against 0.345, FAD 0.59 against 1.53, tempo and meter. It plays
+  44 seconds with tempo and meter changes; ours plays 25 seconds in 4/4 at 120.
+
+**During training** (mean of 3 seeds). Dev: 64 captions x 4 whole pieces. Training: the first 1,024 tokens of 256 pieces per iteration.
+
+| Iteration | 0 | 50 | 100 | 150 | 200 | 250 | 300 |
+|---|---|---|---|---|---|---|---|
+| Dev reward | 0.550 | 0.655 | 0.689 | 0.693 | 0.696 | 0.715 | 0.708 |
+| Dev exact key | 41.7% | 57.0% | 62.5% | 61.6% | 62.2% | 65.8% | 64.5% |
+| Training reward, mean of the 50 iterations before | | 0.567 | 0.621 | 0.636 | 0.646 | 0.655 | 0.653 |
+| KL per piece (1,024 tokens) | | 40 | 71 | 84 | 93 | 102 | 107 |
+
+- Most of the gain comes in the first 100 iterations (0.4 GPU-hours per seed). After that the reward creeps up while the KL keeps
+  growing, so more iterations of the same kind are a poor use of time. Dev starts higher than test (0.550 against 0.506), probably because Text2midi was
+  trained on the dev captions.
+- The KL on whole pieces (199) is twice that of the 1,024 tokens it was trained on (107): the second half of a piece is never
+  scored during training and still moves.
+
+**Answers to the plan's three questions.** Weights public: yes. Rollout speed: 35 s for 256 pieces of 1,024 tokens with three runs
+on one GPU, so 300 iterations cost 1.2 GPU-hours per seed. Memory: 10 GB per run with 16-bit updates in portions of 8 pieces; three
+runs peak at 39.5 GB on the 40 GB card.
+
+**What a full Phase 4 would need** (about 60 GPU-hours in the plan, above the 40 that need Tomer's OK; not started):
+- tempo and meter in the reward, since Text2midi's captions name both and the verifier can read both from the MIDI;
+- a comparison with inference-time alignment at equal cost, not only with best-of-n;
+- the Phase 2 ideas that also apply here: transposed pieces as free correct examples, more weight on minor keys, a decaying
+  learning rate, scoring more than the first half of a piece.
+
+**GPU-hours of the test:** benchmark 0.16 (81313), learning rate 0.84 (81337), final runs 3.53 (81577): **4.53 of the 5 allowed**.
+Total since the start: 21.4 of 300.
+
